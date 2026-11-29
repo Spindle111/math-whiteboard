@@ -229,6 +229,28 @@ body.student-locked #pageLabel{pointer-events:none}
 
 #syncWarn{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);background:#b25e00;color:#fff;padding:7px 14px;border-radius:999px;font-size:13px;font-weight:600;z-index:65;display:none;max-width:calc(100vw - 30px);text-align:center;box-shadow:0 2px 10px rgba(0,0,0,.25);pointer-events:none}
 #syncWarn.show{display:block}
+/* Boards page */
+#studentsPop.boards-page{inset:0;left:0 !important;top:0 !important;max-width:none;width:auto;padding:0;overflow-y:auto;-webkit-overflow-scrolling:touch;z-index:45;background:var(--panel-2);border-radius:0}
+#studentsBody{max-width:1180px;margin:0 auto;padding:22px 24px calc(40px + env(safe-area-inset-bottom, 0px))}
+.bp-head{display:flex;align-items:center;gap:8px;margin-bottom:18px}
+.bp-head h2{margin:0;font-size:28px;letter-spacing:-.01em}
+.bp-close{height:40px;min-width:40px}
+.bgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:18px}
+.bcard{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden;display:flex;flex-direction:column;min-width:0}
+.bcard.on{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.bthumb{display:block;position:relative;width:100%;aspect-ratio:4/3;overflow:hidden;border-bottom:1px solid var(--line)}
+.bthumb img{width:100%;height:100%;object-fit:cover;object-position:top;display:block;pointer-events:none}
+.blive{position:absolute;top:10px;right:10px;background:#2fb344;color:#fff;font-size:12px;font-weight:600;padding:3px 9px;border-radius:7px}
+.blive.wait{background:#f59f00}
+.bfoot{display:flex;align-items:center;gap:6px;padding:10px 8px 10px 14px}
+.btxt{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;text-align:left}
+.bname{font-weight:600;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bmeta{font-size:12.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-height:1em}
+.bnew{border:1.5px dashed var(--line);background:transparent;align-items:center;justify-content:center;flex-direction:row;gap:8px;min-height:220px;color:var(--accent);font-weight:600;font-size:15.5px}
+.bnew svg{width:22px;height:22px}
+.bnew:hover{background:var(--panel-2)}
+.bextra{max-width:440px;margin-top:28px;padding:8px}
+@media (max-width:600px){.bgrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}#studentsBody{padding:16px 14px 30px}.bnew{min-height:160px}}
 #toast{position:fixed;left:50%;top:var(--tb,66px);transform:translateX(-50%) translateY(-8px);background:#1d2330;color:#fff;padding:9px 14px;border-radius:10px;font-size:13.5px;z-index:70;opacity:0;pointer-events:none;transition:all .18s;max-width:calc(100vw - 40px)}
 #toast.show{opacity:1;transform:translateX(-50%)}
 #syncing{position:fixed;right:12px;top:62px;font-size:12px;color:var(--muted);z-index:18;display:none}
@@ -367,7 +389,7 @@ body.student-locked #pageLabel{pointer-events:none}
   <div id="liveBody"></div>
 </div>
 
-<div class="pop panel" id="studentsPop" style="width:360px"><div id="studentsBody"></div></div>
+<div class="pop boards-page" id="studentsPop"><div id="studentsBody"></div></div>
 <div id="notice" class="panel"></div>
 
 <!-- Math editor -->
@@ -673,6 +695,7 @@ function afterChange() {
   }
   renderSelection();
   scheduleSave();
+  thumbSoon();
   Blobs.sweepSoon();
 }
 
@@ -2408,7 +2431,7 @@ $('#pageJump').addEventListener('keydown', e => {
   if (e.key === 'Enter') { const ps = pages(), n = parseInt(e.target.value, 10); if (n >= 1 && n <= ps.length) { closePops(); goPage(ps[n - 1].id); } else toast(`Pick a page from 1 to ${ps.length}`); }
   if (e.key === 'Escape') closePops();
 });
-$('#boardChip').onclick = () => { renderStudentsPop(); openPop($('#studentsPop'), $('#boardChip')); };
+$('#boardChip').onclick = () => { if ($('#studentsPop').classList.contains('open')) closePops(); else openBoardsPage(); };
 
 function buildMenuChips() {
   const bc = $('#bgChips'); bc.innerHTML = '';
@@ -3137,6 +3160,8 @@ async function switchBoard(key) {
   if (key === activeBoard) return;
   switching = (async () => {
     closeEditors(); closePops(); clearSelection();
+    try { await snapThumb(); } catch {}
+    thumbArmed = false;
     clearTimeout(saveT); await Promise.race([Cloud.flushNow(), sleep(3000)]); await saveLocal();
     Cloud.closeBoard(); Blobs.reset();
     Live.beforeSwitch(key);
@@ -3147,6 +3172,7 @@ async function switchBoard(key) {
     applySheet(); if (!V) V = defaultView();
     renderPage(); applyView(true); updatePageUI(); updateUndoUI(); updateBoardChip(); syncAddressBar();
     Live.afterSwitch(key); Cloud.openBoard(); syncLook();
+    setTimeout(() => { thumbArmed = true; }, 1500);
   })();
   await switching; switching = null;
 }
@@ -3646,58 +3672,107 @@ async function handlePairing() {
   store.set('mb.tutorCode', PAIR_CODE);
   location.replace(location.pathname);
 }
+/* ---------- Boards page: every board as a card (opens from the board chip) ---------- */
+const Thumbs = {
+  mem: new Map(), dirty: false, timer: 0,
+  key: k => 'mb.thumb.' + (k || 'mine'),
+  async load(keys) { await Promise.all(keys.filter(k => !this.mem.has(k)).map(async k => { const v = await idb.get(this.key(k)); if (!this.mem.has(k)) this.mem.set(k, v && v.u ? v : null); })); }
+};
+async function snapThumb() {
+  if (JOIN_CODE) return null;
+  clearTimeout(Thumbs.timer);
+  const k = activeBoard; await Thumbs.load([k]);
+  const prev = Thumbs.mem.get(k);
+  if (!Thumbs.dirty && prev) return prev;
+  const edited = Thumbs.dirty; Thumbs.dirty = false;
+  try {
+    const sv = pageSVGFor(curPage, 1), W = 360, H = Math.max(1, Math.min(600, Math.round(W * sv.h / sv.w)));
+    const rec = { u: await svgToJpeg(sv.svg, W, H), t: edited ? Date.now() : (prev && prev.t) || 0 };
+    Thumbs.mem.set(k, rec); idb.set(Thumbs.key(k), rec); return rec;
+  } catch { return prev; }
+}
+let thumbArmed = false; // only changes made after a board has finished opening count as edits
+function thumbSoon() { if (JOIN_CODE || !thumbArmed) return; Thumbs.dirty = true; clearTimeout(Thumbs.timer); Thumbs.timer = setTimeout(() => snapThumb().then(fillThumbs), 6000); }
+function fillThumbs() {
+  if (!$('#studentsPop').classList.contains('open')) return;
+  for (const im of $$('#studentsPop img[data-k]')) { const t = Thumbs.mem.get(im.dataset.k || null); if (t && t.u && im.src !== t.u) { im.src = t.u; im.hidden = false; } }
+  for (const m of $$('#studentsPop .bmeta[data-k]')) { const k = m.dataset.k || null, t = Thumbs.mem.get(k); m.textContent = boardMeta(k, t); }
+}
+function agoText(t) {
+  const s = (Date.now() - t) / 1000;
+  if (s < 60) return 'just now';
+  if (s < 3600) { const m = Math.round(s / 60); return m + (m === 1 ? ' minute ago' : ' minutes ago'); }
+  if (s < 86400) { const h = Math.round(s / 3600); return h + (h === 1 ? ' hour ago' : ' hours ago'); }
+  if (s < 86400 * 7) { const d = Math.round(s / 86400); return d + (d === 1 ? ' day ago' : ' days ago'); }
+  return new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+function boardMeta(k, t) {
+  const bits = [];
+  if (k === activeBoard) bits.push('Open now');
+  if (t && t.t) bits.push('Edited ' + agoText(t.t));
+  else if (!k && k !== activeBoard) bits.push('Practice / prep');
+  return bits.join(' · ');
+}
+function openBoardsPage() {
+  closePops(); renderStudentsPop(); $('#studentsPop').classList.add('open');
+  const keys = [null, ...Students.list.map(s => s.key)];
+  Thumbs.load(keys).then(fillThumbs);
+  snapThumb().then(fillThumbs);
+}
 function renderStudentsPop() {
-  const box = $('#studentsBody'); box.innerHTML = '';
+  const page = $('#studentsBody'); page.innerHTML = '';
   const mk = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
   const online = new Set([...Live.conns.values()].map(c => c.s));
   const waiting = new Set([...Live.pending.values()].map(c => c.s));
-  const row = (key, name) => {
-    const r = mk('div', 'stu-row' + (key === activeBoard ? ' on' : ''));
-    const main = mk('button', 'stu-main');
-    const dot = mk('span', 'stu-dot' + (online.has(key) ? ' live' : waiting.has(key) ? ' wait' : ''));
-    dot.title = online.has(key) ? 'Connected now' : waiting.has(key) ? 'Waiting to join' : '';
-    const nm = mk('span', 'stu-name', name);
-    const txt = mk('span', 'stu-txt'); txt.appendChild(nm);
-    if (key) { const u = mk('span', 'stu-url', Students.link(key).replace(/^https?:\/\//, '')); txt.appendChild(u); }
-    main.append(dot, txt);
-    if (key === activeBoard) main.appendChild(mk('span', 'k', 'open'));
-    else main.appendChild(mk('span', 'k go', key ? 'Join' : 'Open'));
-    main.onclick = () => { closePops(); if (key !== activeBoard) switchBoard(key).then(() => toast(key ? `You’re on ${boardName(key)}’s board. They join with their link.` : 'Opened My board', 3500)); };
-    r.appendChild(main);
-    if (key) {
-      const cp = mk('button', 'mini', 'Copy link'); cp.onclick = () => copyText(Students.link(key), cp);
-      const more = mk('button', 'ibtn', '⋯'); more.title = 'Rename or remove';
-      more.onclick = async () => {
-        const choice = await choose(name, 'Rename this student, or remove them along with their saved board.', [['rename', 'Rename'], ['remove', 'Remove']]);
-        if (choice === 'rename') { const n = await promptModal('Rename student', name); if (n) { Students.rename(key, n); updateBoardChip(); Live.refreshPeers(); } }
-        if (choice === 'remove' && await ask(`Remove ${name}?`, 'Their saved board is deleted and their link stops working. Download it as a PDF first if you want a copy.', 'Remove', true)) {
-          if (activeBoard === key) await switchBoard(null);
-          for (const [id, c] of [...Live.conns]) if (c.s === key) { try { c.conn.close(); } catch {} }
-          for (const [id, c] of [...Live.pending]) if (c.s === key) { try { c.conn.close(); } catch {} Live.pending.delete(id); }
-          Students.remove(key); Live.ensureHost(); Live.renderNotice(); toast(`${name} removed`);
-        }
-      };
-      r.append(cp, more);
-    }
-    box.appendChild(r);
-  };
-  box.appendChild(mk('div', 'menu-label', 'Students'));
-  if (!Students.list.length) { const e = mk('div', 'hint', 'No students yet. Add one below to get their link.'); e.style.padding = '0 10px'; box.appendChild(e); }
-  for (const s of [...Students.list].sort((a, b) => a.name.localeCompare(b.name))) row(s.key, s.name);
-  box.appendChild(mk('div', 'menu-sep'));
-  row(null, 'My board (practice / prep)');
-  const add = mk('div', 'row'); add.style.padding = '8px 6px 4px';
-  const inp = mk('input', 'field'); inp.placeholder = 'Student name'; inp.maxLength = 40; inp.style.padding = '7px 9px';
-  const ab = mk('button', 'btn primary', 'Add');
-  const doAdd = async () => {
-    const n = inp.value.trim(); if (!n) { inp.focus(); return; }
+  const head = mk('div', 'bp-head');
+  const x = mk('button', 'ibtn bp-close'); x.title = 'Back to the board'; x.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>'; x.onclick = closePops;
+  head.append(mk('h2', null, 'Boards'), mk('span', 'spacer'), x); page.appendChild(head);
+  const grid = mk('div', 'bgrid'); page.appendChild(grid);
+  const openIt = key => { closePops(); if (key !== activeBoard) switchBoard(key).then(() => toast(key ? `You’re on ${boardName(key)}’s board. They join with their link.` : 'Opened My board', 3500)); };
+  const nb = mk('button', 'bcard bnew'); nb.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>';
+  nb.appendChild(mk('span', null, 'New board'));
+  nb.onclick = async () => {
+    const n = await promptModal('New student board', '', 'Add'); if (!n) return;
     const s = Students.add(n); Live.ensureHost();
     closePops(); await switchBoard(s.key);
     copyText(Students.link(s.key));
     toast(`Added ${s.name}. Their link is copied. Paste it into an email to them.`, 5500);
   };
-  ab.onclick = doAdd; inp.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') doAdd(); };
-  add.append(inp, ab); box.appendChild(add);
+  grid.appendChild(nb);
+  const card = (key, name) => {
+    const c = mk('div', 'bcard' + (key === activeBoard ? ' on' : ''));
+    const th = mk('button', 'bthumb'); th.style.background = T().bg;
+    const im = mk('img'); im.alt = ''; im.dataset.k = key || ''; im.hidden = true; im.draggable = false;
+    const t = Thumbs.mem.get(key); if (t && t.u) { im.src = t.u; im.hidden = false; }
+    th.appendChild(im);
+    if (online.has(key)) th.appendChild(mk('span', 'blive', 'Live'));
+    else if (waiting.has(key)) th.appendChild(mk('span', 'blive wait', 'Waiting'));
+    th.onclick = () => openIt(key);
+    const foot = mk('div', 'bfoot');
+    const txt = mk('button', 'btxt'); txt.onclick = () => openIt(key);
+    const meta = mk('span', 'bmeta', boardMeta(key, t)); meta.dataset.k = key || '';
+    txt.append(mk('span', 'bname', name), meta); foot.appendChild(txt);
+    if (key) {
+      const cp = mk('button', 'mini', 'Copy link'); cp.onclick = () => copyText(Students.link(key), cp);
+      const more = mk('button', 'ibtn', '⋯'); more.title = 'Rename or remove';
+      more.onclick = async () => {
+        const choice = await choose(name, 'Rename this student, or remove them along with their saved board.', [['rename', 'Rename'], ['remove', 'Remove']]);
+        if (choice === 'rename') { const n = await promptModal('Rename student', name); if (n) { Students.rename(key, n); updateBoardChip(); Live.refreshPeers(); renderStudentsPop(); } }
+        if (choice === 'remove' && await ask(`Remove ${name}?`, 'Their saved board is deleted and their link stops working. Download it as a PDF first if you want a copy.', 'Remove', true)) {
+          if (activeBoard === key) await switchBoard(null);
+          for (const [id, c] of [...Live.conns]) if (c.s === key) { try { c.conn.close(); } catch {} }
+          for (const [id, c] of [...Live.pending]) if (c.s === key) { try { c.conn.close(); } catch {} Live.pending.delete(id); }
+          Students.remove(key); Thumbs.mem.delete(key); idb.del(Thumbs.key(key)); Live.ensureHost(); Live.renderNotice(); toast(`${name} removed`);
+          if ($('#studentsPop').classList.contains('open')) renderStudentsPop();
+        }
+      };
+      foot.append(cp, more);
+    }
+    c.append(th, foot); grid.appendChild(c);
+  };
+  card(null, 'My board');
+  for (const s of [...Students.list].sort((a, b) => a.name.localeCompare(b.name))) card(s.key, s.name);
+  const box = mk('div', 'bextra panel'); page.appendChild(box);
   const others = Live.others();
   if (others.length) {
     box.appendChild(mk('div', 'menu-sep'));
@@ -3729,6 +3804,7 @@ function renderStudentsPop() {
   box.appendChild(lk);
   const h = mk('div', 'hint', 'Each student has their own board and one short link. Email it to them once. You both open the same link: on this device it opens their board for you, and on theirs it joins you. They connect whenever you have their board open.');
   h.style.padding = '4px 10px 2px'; box.appendChild(h);
+  while (box.firstChild && box.firstChild.classList.contains('menu-sep')) box.firstChild.remove();
 }
 
 /* ---------- peers' cursors & lasers ---------- */
@@ -3810,6 +3886,7 @@ setTool('pen'); updateUndoUI(); updateBoardChip();
   renderPage(); applyView(true); updatePageUI(); updateUndoUI(); syncAddressBar();
   syncLook();
   keepTutorCode(); Live.init(); handlePairing(); Cloud.init();
+  setTimeout(() => { thumbArmed = true; }, 1500);
   Blobs.sweepSoon(9000);
   setInterval(updateSyncWarn, 2000);
 })();
