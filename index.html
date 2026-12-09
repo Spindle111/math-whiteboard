@@ -190,7 +190,9 @@ input.field{-webkit-user-select:text;user-select:text}
 #selTrash:hover{background:#e03131;color:#fff;border-color:#e03131}
 /* page turning and new page: always in the bottom right corner; the Pages pane leaves room for it */
 #pageNav{position:fixed;right:14px;bottom:calc(14px + env(safe-area-inset-bottom, 0px));display:flex;align-items:center;gap:2px;padding:4px;z-index:19}
-#pageNav .ibtn{height:38px;min-width:36px}
+#pageNav .ibtn{height:50px;min-width:58px}
+#pageNav #prevPage svg,#pageNav #nextPage svg{width:32px;height:32px;stroke-width:2.4}
+#addPage{margin-left:auto;color:var(--accent);font-weight:600}
 #pageNav .pagelabel{min-width:58px;padding:0 6px}
 #pagePop{padding-bottom:calc(72px + env(safe-area-inset-bottom, 0px)) !important}
 @media (max-width:700px){#syncWarn{bottom:calc(70px + env(safe-area-inset-bottom, 0px))}}
@@ -340,7 +342,6 @@ body.student-locked #pageLabel{pointer-events:none}
   <button class="ibtn" id="prevPage" data-tip="Previous page" data-key="PgUp"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg></button>
   <button class="ibtn pagelabel" id="pageLabel" data-tip="Click to jump to a page">1 / 1</button>
   <button class="ibtn" id="nextPage" data-tip="Next page" data-key="PgDn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></button>
-  <button class="ibtn" id="addPage" data-tip="New page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
 </div>
 <div id="stylebar" class="panel">
   <div id="swatches" style="display:flex;gap:2px"></div>
@@ -366,7 +367,7 @@ body.student-locked #pageLabel{pointer-events:none}
 
 <!-- Pages menu -->
 <aside class="panel" id="pagePop">
-  <div class="pane-head"><b>Pages</b><button class="ibtn" id="paneClose" data-tip="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+  <div class="pane-head"><b>Pages</b><button class="ibtn" id="addPage" data-tip="Add a page after the last one"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>New page</button><button class="ibtn" id="paneClose" data-tip="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
   <div class="pagejump">Go to page <input class="field" id="pageJump" type="number" min="1"> <span id="pageJumpOf"></span></div>
   <div id="pageList"></div>
 </aside>
@@ -630,11 +631,11 @@ function applyRec(r) {
   clockV = Math.max(clockV, r.v);
   if (r.z && r.z > lastZ && r.z < Date.now() + 864e5) lastZ = r.z;
   recs.set(r.id, r);
-  if (r.k === 'page') { pagesDirty = true; if (r.id === curPage) { applySheet(); sheetDirty = true; } }
+  if (r.k === 'page') { pagesDirty = true; if (r.id === curPage) { if (!sheetDirty) sheetRefit = fitKind; applySheet(); sheetDirty = true; } }
   else if (r.page === curPage || (old && old.page === curPage)) renderItem(r);
   return true;
 }
-let pagesDirty = false, sheetDirty = false;
+let pagesDirty = false, sheetDirty = false, sheetRefit = null; // sheetRefit: how the view was fitted before the page changed size
 
 function putRecords(list, broadcast = true) {
   for (const r of list) { r.v = ++clockV; r.a = ACTOR; applyRec(r); }
@@ -686,7 +687,7 @@ function ensurePage() {
 function afterChange() {
   refreshPagePane(false);
   syncLook();
-  if (sheetDirty) { sheetDirty = false; requestAnimationFrame(() => applyView(true)); }
+  if (sheetDirty) { sheetDirty = false; const k = sheetRefit; sheetRefit = null; requestAnimationFrame(() => { if (k && !tutorFrame()) V = fitOf(k); applyView(true); }); }
   if (pagesDirty) {
     pagesDirty = false;
     const ps = pages();
