@@ -3207,6 +3207,15 @@ const Live = {
       for (const ev of ['pointerdown', 'wheel', 'keydown']) window.addEventListener(ev, used, { capture: true, passive: true });
     }
     setInterval(() => this.flushPres(), 50);
+    /* iPad Safari cuts live connections while it's in the background without saying so:
+       when the page comes back after a while, reconnect */
+    let hiddenAt = 0;
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) { hiddenAt = Date.now(); return; }
+      const away = hiddenAt ? Date.now() - hiddenAt : 0; hiddenAt = 0;
+      if (away >= 5000) this.wake();
+    });
+    window.addEventListener('pageshow', e => { if (e.persisted) this.wake(); });
     const start = () => { if (JOIN_CODE) this.join(); else { this.ensureHost(); TutorSync.start(); } };
     if (window.Peer) start();
     else { const s = $('#lib-peer'); s.addEventListener('load', start, { once: true }); s.addEventListener('error', () => { if (JOIN_CODE) toast('Couldn’t load the live-session library. Check your internet connection.', 5000); }, { once: true }); }
@@ -3249,6 +3258,7 @@ const Live = {
     this.renderChip();
   },
   becomeClient(code) {
+    this.catchUp = true;
     this.tutorClient = true; this.clientCode = code; this.role = 'student'; this.code = code; this.status = 'connecting'; this.lastHostPage = null;
     const peer = this.peer = new Peer(PEER_OPTS);
     peer.on('open', id => { if (this.peer !== peer) return; this.me = id; this.connectHost(); });
@@ -3298,6 +3308,17 @@ const Live = {
       setTimeout(tick, 1500);
     };
     setTimeout(tick, 700);
+  },
+  wake() {
+    if (!window.Peer) return;
+    if (JOIN_CODE) {
+      if (this.hostConn && this.hostConn.open) return;
+      this.connecting = false;
+      if (this.peer && this.peer.disconnected) { try { this.peer.reconnect(); } catch {} }
+      this.retry(500); return;
+    }
+    const deadHost = this.role === 'host' && (!this.peer || this.peer.disconnected || this.peer.destroyed || this.conns.size === 0);
+    if (this.tutorClient || deadHost) this.disconnectAll();
   },
   beforeSwitch(key) { this.stopHost(); },
   afterSwitch(key) { setTimeout(() => this.ensureHost(), 400); },
@@ -3471,6 +3492,14 @@ const Live = {
   followTutorPage() {
     if (!this.followPage || !this.connected) return;
     const hostId = this.code ? 'mtb-' + this.code : null;
+    /* a device that has just (re)connected first catches up with the tutor device used most recently,
+       so coming back to it doesn't pull everyone back to where it was */
+    if (this.catchUp) {
+      let best = null, bestAct = -1;
+      for (const [peer, e] of this.presMap) { const pr = e.pres || {}; if (!pr.tu && peer !== hostId) continue; const a = isNum(pr.act) ? pr.act : 0; if (a > bestAct || (a === bestAct && peer === hostId)) { best = peer; bestAct = a; } }
+      const v = best && (this.presMap.get(best).pres || {}).view;
+      if (v && isStr(v.p, 48) && recs.get(v.p) && !recs.get(v.p).del) { this.catchUp = false; this.leadPeer = best; if (v.p !== curPage) goPage(v.p); }
+    }
     for (const [peer, e] of this.presMap) {
       const pr = e.pres || {};
       if (!pr.tu && peer !== hostId) continue;
