@@ -526,7 +526,7 @@ const BGS = { blank: 'Blank', grid: 'Grid', graph: 'Graph paper', dots: 'Dots', 
 const PEER_COLORS = ['#e8590c', '#7048e8', '#0ca678', '#d6336c', '#1c7ed6', '#f59f00'];
 
 const S = {
-  tool: 'pen', shape: 'line', esize: 2, color: 'ink', hl: 'yellow', size: 1,
+  tool: 'pen', shape: 'line', esize: 2, color: 'ink', hl: 'sky', size: 1, hsize: 0,
   theme: store.get('mb.theme', 'chalk'), bg: store.get('mb.bg', 'grid'),
 };
 if (!THEMES[S.theme]) S.theme = 'chalk';
@@ -1405,7 +1405,7 @@ function onUp(e) {
   tempG.innerHTML = '';
   switch (a.kind) {
     case 'draw': {
-      const base = { k: 'item', del: 0, page: curPage, t: 'stroke', c: a.hl ? S.hl : S.color, w: (a.hl ? HL_W : PEN_W)[S.size] };
+      const base = { k: 'item', del: 0, page: curPage, t: 'stroke', c: a.hl ? S.hl : S.color, w: (a.hl ? HL_W[S.hsize] : PEN_W[S.size]) };
       if (a.hl) base.hl = 1;
       LiveInk.flush(a); commit(finalizeStroke(base, a.pts)); LiveInk.end(a); break;
     }
@@ -1526,7 +1526,7 @@ function drawTemp() {
   tempG.innerHTML = '';
   const a = action; if (!a) return;
   if (a.kind === 'draw') {
-    const r = { t: 'stroke', pts: a.pts, c: a.hl ? S.hl : S.color, w: (a.hl ? HL_W : PEN_W)[S.size], hl: a.hl ? 1 : 0 };
+    const r = { t: 'stroke', pts: a.pts, c: a.hl ? S.hl : S.color, w: (a.hl ? HL_W[S.hsize] : PEN_W[S.size]), hl: a.hl ? 1 : 0 };
     tempG.appendChild(strokeEl(r));
   } else if (a.kind === 'shape') {
     const r = { t: a.t === 'arrow' ? 'line' : a.t, arrow: a.t === 'arrow' ? 1 : 0, x1: a.x1, y1: a.y1, x2: a.x2, y2: a.y2, c: S.color, w: SHAPE_W[S.size] };
@@ -2329,9 +2329,9 @@ function updateStylebar() {
   const sz = $('#sizes'); sz.innerHTML = '';
   const ers = t === 'eraser';
   (ers ? [5, 9, 13, 18, 24] : [5, 8, 12, 16, 21]).forEach((px, i) => {
-    const b = document.createElement('button'); b.className = 'sz' + ((ers ? S.esize : S.size) === i ? ' on' : ''); b.title = (ers ? ['Small eraser', 'Medium eraser', 'Large eraser', 'Huge eraser', 'Giant eraser'] : ['Fine', 'Medium', 'Bold', 'Extra bold', 'Huge'])[i] + ` (${i + 1})`;
+    const b = document.createElement('button'); b.className = 'sz' + ((ers ? S.esize : hl ? S.hsize : S.size) === i ? ' on' : ''); b.title = (ers ? ['Small eraser', 'Medium eraser', 'Large eraser', 'Huge eraser', 'Giant eraser'] : ['Fine', 'Medium', 'Bold', 'Extra bold', 'Huge'])[i] + ` (${i + 1})`;
     b.innerHTML = ers ? `<i style="width:${px}px;height:${px}px;background:none;border:1.6px solid var(--text)"></i>` : `<i style="width:${px}px;height:${px}px"></i>`;
-    b.onclick = () => { if (ers) { S.esize = i; } else { S.size = i; if (t === 'select') restyleSel('size', i); } S.styleOpen = false; updateStylebar(); };
+    b.onclick = () => { if (ers) { S.esize = i; } else if (hl) { S.hsize = i; } else { S.size = i; if (t === 'select') restyleSel('size', i); } S.styleOpen = false; updateStylebar(); };
     sz.appendChild(b);
   });
 }
@@ -2589,7 +2589,7 @@ document.addEventListener('keydown', e => {
   if (e.key === '!' || (e.shiftKey && e.code === 'Digit1')) { fitContent(); return; }
   if (e.key === '?') { showHelp(); return; }
   if (S.tool === 'eraser' && '12345'.includes(e.key) && !e.shiftKey) { S.esize = +e.key - 1; updateStylebar(); return; }
-  if ('12345'.includes(e.key) && !e.shiftKey) { S.size = +e.key - 1; if (S.tool === 'select') restyleSel('size', S.size); updateStylebar(); return; }
+  if ('12345'.includes(e.key) && !e.shiftKey) { if (S.tool === 'hl') { S.hsize = +e.key - 1; updateStylebar(); return; } S.size = +e.key - 1; if (S.tool === 'select') restyleSel('size', S.size); updateStylebar(); return; }
   if (e.key === '+' || e.key === '=') { zoomAt(1.25); return; }
   if (e.key === '-') { zoomAt(.8); return; }
   if (KEYTOOLS[k]) { setTool(KEYTOOLS[k]); return; }
@@ -3846,7 +3846,7 @@ const LiveInk = {
   flush(a) {
     if (!a || !Live.connected || a.sent >= a.pts.length) return;
     const pts = a.pts.slice(a.sent);
-    Live.sendRaw({ type: 'ink', k: a.liveId, p: curPage, c: a.hl ? S.hl : S.color, w: (a.hl ? HL_W : PEN_W)[S.size], hl: a.hl ? 1 : 0, s: a.sent, pts });
+    Live.sendRaw({ type: 'ink', k: a.liveId, p: curPage, c: a.hl ? S.hl : S.color, w: (a.hl ? HL_W[S.hsize] : PEN_W[S.size]), hl: a.hl ? 1 : 0, s: a.sent, pts });
     a.sent = a.pts.length;
   },
   end(a) { clearTimeout(this.timer); this.timer = 0; this.pending = null; if (a && a.sent > 0) Live.sendRaw({ type: 'inkEnd', k: a.liveId }); },
