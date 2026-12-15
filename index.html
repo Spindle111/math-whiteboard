@@ -3147,9 +3147,11 @@ let activeBoard = (() => {
   const k = store.get('mb.activeBoard', null); return k && Students.get(k) ? k : null;
 })();
 const adhocLink = () => `${baseUrl()}#live-${Live.adhoc}`;
+const DIAG = /[?&]diag\b/.test(location.search); // ?diag: show connection details on screen (kept in the address)
 function syncAddressBar() {
   if (JOIN_CODE) return;
-  try { history.replaceState(null, '', activeBoard ? Students.link(activeBoard).replace(baseUrl(), location.pathname) : location.pathname); } catch {}
+  const base = location.pathname + (DIAG ? '?diag' : '');
+  try { history.replaceState(null, '', activeBoard ? Students.link(activeBoard).replace(baseUrl(), base) : base); } catch {}
 }
 window.addEventListener('hashchange', () => location.reload());
 if (!JOIN_CODE) BOARD_KEY = activeBoard ? 'mb.board.s.' + activeBoard : 'mb.board';
@@ -3211,7 +3213,9 @@ const Live = {
        a long time; drop it after 8 s of silence so everyone reconnects to the device that is really hosting */
     setInterval(() => this.heartbeat(), 2000);
     /* connection details on screen, for troubleshooting: open the site with ?diag at the end of the address */
-    if (/[?&]diag\b/.test(location.search)) {
+    if (DIAG) {
+      const errs = [], seen = new WeakSet(), note = (what, e) => { errs.push(new Date().toLocaleTimeString() + ' ' + what + ' ' + (e && (e.type || e.message) || e)); if (errs.length > 5) errs.shift(); };
+      window.addEventListener('error', e => note('page error', e.message));
       const box = document.createElement('pre');
       box.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:99;max-width:60vw;margin:0;padding:8px 10px;font:11px/1.35 ui-monospace,monospace;background:rgba(0,0,0,.78);color:#fff;border-radius:8px;pointer-events:none;white-space:pre-wrap';
       document.body.appendChild(box);
@@ -3219,6 +3223,8 @@ const Live = {
       const pg = id => { const i = pages().findIndex(x => x.id === id); return i < 0 ? '?' : i + 1; };
       setInterval(() => {
         const P = this.peer, L = [];
+        if (P && !seen.has(P)) { seen.add(P); P.on('error', e => note('peer', e)); P.on('disconnected', () => note('peer', 'signal lost')); }
+        if (this.hostConn && !seen.has(this.hostConn)) { seen.add(this.hostConn); note('link', 'opened'); this.hostConn.on('close', () => note('link', 'closed')); this.hostConn.on('error', e => note('link error', e)); }
         L.push(`board ${activeBoard ? boardName(activeBoard) : 'My board'}  page ${pg(curPage)}  ${JOIN_CODE ? 'STUDENT LINK' : 'tutor'}`);
         L.push(`role ${this.role}${this.tutorClient ? ' (my other device hosts)' : ''}  connected ${this.connected}  status ${this.status || '-'}`);
         L.push(`peer ${P ? (P.destroyed ? 'destroyed' : P.disconnected ? 'signal lost' : P.open ? 'open' : 'opening') : 'none'}  ${P && P.id ? P.id.slice(0, 10) : ''}  connecting ${!!this.connecting}`);
@@ -3226,6 +3232,7 @@ const Live = {
         else L.push(`devices connected to me ${this.conns.size}  waiting ${this.pending.size}`);
         for (const [k, e] of this.presMap) { const pr = e.pres || {}; L.push(` ${k.slice(0, 10)} ${pr.tu ? 'tutor ' : 'student'} page ${pr.view ? pg(pr.view.p) : '-'}${k === this.leadPeer ? '  <- lead' : ''}`); }
         L.push(`follow ${this.followPage}  following ${this.following || '-'}`);
+        for (const e of errs) L.push(e);
         box.textContent = L.join('\n');
       }, 1000);
     }
