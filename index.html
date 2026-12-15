@@ -216,6 +216,14 @@ body.student-locked #pageLabel{pointer-events:none}
 .pthumb:hover .ptrash{display:grid}
 @media (hover:none){.pthumb.on .ptrash{display:grid}}
 .pthumb.on{color:var(--accent);font-weight:600}
+/* tick boxes for deleting several pages at once */
+.pcheck{position:absolute;left:6px;top:6px;width:26px;height:26px;display:grid;place-items:center;border-radius:7px;background:rgba(255,255,255,.9);box-shadow:0 1px 3px rgba(0,0,0,.3);z-index:1}
+.pcheck input{width:18px;height:18px;margin:0;accent-color:#d64545;cursor:pointer}
+.pthumb.picked .pimg{outline:3px solid #d64545;outline-offset:-3px}
+#pageBulk{display:flex;align-items:center;gap:8px;padding:6px 4px 8px;font-size:13px;font-weight:600}
+#pageBulk[hidden]{display:none}
+#pageBulk #pageBulkN{flex:1}
+#pageBulk .btn{padding:6px 12px;font-size:13px}
 .pthumb.on .pimg{border:2px solid var(--accent)}
 .pdftile{position:relative}
 .pdftile .keytag{position:absolute;left:6px;top:6px;background:#d64545;color:#fff;font-size:10px;font-weight:600;padding:2px 6px;border-radius:6px}
@@ -368,6 +376,7 @@ body.student-locked #pageLabel{pointer-events:none}
 <!-- Pages menu -->
 <aside class="panel" id="pagePop">
   <div class="pane-head"><b>Pages</b><button class="ibtn" id="addPage" data-tip="Add a page after the last one"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>New page</button><button class="ibtn" id="paneClose" data-tip="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+  <div id="pageBulk" hidden><span id="pageBulkN"></span><button class="btn danger" id="pageBulkDel">Delete</button><button class="btn" id="pageBulkClear">Cancel</button></div>
   <div class="pagejump">Go to page <input class="field" id="pageJump" type="number" min="1"> <span id="pageJumpOf"></span></div>
   <div id="pageList"></div>
 </aside>
@@ -2468,6 +2477,8 @@ function buildPageList(scroll) {
   buildSheetChips();
   const box = $('#pageList'), keep0 = box.scrollTop; box.innerHTML = '';
   const ps = pages();
+  for (const id of [...pickedPages]) if (!ps.some(p => p.id === id)) pickedPages.delete(id);
+  updatePageBulk();
   $('#pageJump').max = ps.length; $('#pageJump').value = ps.findIndex(p => p.id === curPage) + 1;
   $('#pageJumpOf').textContent = 'of ' + ps.length;
   let cur = null;
@@ -2478,7 +2489,12 @@ function buildPageList(scroll) {
     const tr = document.createElement('span'); tr.className = 'ptrash'; tr.title = 'Delete page';
     tr.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>';
     tr.onclick = ev => { ev.stopPropagation(); deletePage(p.id); };
-    box2.appendChild(tr);
+    const ck = document.createElement('label'); ck.className = 'pcheck'; ck.title = 'Select for deleting';
+    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = pickedPages.has(p.id); ck.appendChild(cb);
+    ck.onclick = ev => ev.stopPropagation();
+    cb.onchange = () => { if (cb.checked) pickedPages.add(p.id); else pickedPages.delete(p.id); b.classList.toggle('picked', cb.checked); updatePageBulk(); };
+    if (cb.checked) b.classList.add('picked');
+    box2.append(ck, tr);
     b.append(box2, lab);
     b.onclick = () => goPage(p.id);
     box.appendChild(b); if (p.id === curPage) cur = b;
@@ -2503,6 +2519,30 @@ $('#menuPop').addEventListener('click', async e => {
     if (await ask('Start a fresh board?', 'All pages will be cleared' + (Live.others().length ? ' for everyone in the session' : '') + '. Download it as a PDF first if you want a copy.', 'Start fresh', true)) newBoard();
   }
 });
+const pickedPages = new Set();
+function updatePageBulk() {
+  const n = pickedPages.size;
+  $('#pageBulk').hidden = !n;
+  $('#pageBulkN').textContent = n + (n === 1 ? ' page selected' : ' pages selected');
+}
+$('#pageBulkClear').onclick = () => { pickedPages.clear(); buildPageList(); };
+$('#pageBulkDel').onclick = async () => {
+  const ps = pages(), ids = ps.filter(p => pickedPages.has(p.id)).map(p => p.id); if (!ids.length) return;
+  const all = ids.length >= ps.length, n = ids.length;
+  const msg = all ? 'Every page is selected, so the first page will be kept and cleared. You can undo this.' : 'These pages and everything on them will be removed. You can undo this.';
+  if (!await ask(`Delete ${n} page${n === 1 ? '' : 's'}?`, msg, 'Delete', true)) return;
+  const keep = all ? ids[0] : null, gone = new Set(ids.filter(id => id !== keep)), list = [];
+  for (const r of recs.values()) {
+    if (r.del) continue;
+    if (r.k === 'page' && gone.has(r.id)) list.push(Object.assign(clone(r), { del: 1 }));
+    else if (r.k === 'item' && (gone.has(r.page) || r.page === keep)) list.push(Object.assign(clone(r), { del: 1 }));
+  }
+  const left = ps.filter(p => !gone.has(p.id)), i = ps.findIndex(p => p.id === curPage);
+  const target = !gone.has(curPage) ? curPage : (ps.slice(i).find(p => !gone.has(p.id)) || left[left.length - 1]).id;
+  pickedPages.clear(); commit(list);
+  if (target !== curPage) goPage(target); else { renderPage(); updatePageUI(); }
+  toast(`Deleted ${n} page${n === 1 ? '' : 's'}`);
+};
 async function deletePage(pid) {
   const ps = pages(), i = ps.findIndex(p => p.id === pid); if (i < 0) return;
   const its = pageItems(pid);
