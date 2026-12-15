@@ -3210,6 +3210,25 @@ const Live = {
     /* heartbeat: a connection whose other end has gone (a reloaded or sleeping device) can look open for
        a long time; drop it after 8 s of silence so everyone reconnects to the device that is really hosting */
     setInterval(() => this.heartbeat(), 2000);
+    /* connection details on screen, for troubleshooting: open the site with ?diag at the end of the address */
+    if (/[?&]diag\b/.test(location.search)) {
+      const box = document.createElement('pre');
+      box.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:99;max-width:60vw;margin:0;padding:8px 10px;font:11px/1.35 ui-monospace,monospace;background:rgba(0,0,0,.78);color:#fff;border-radius:8px;pointer-events:none;white-space:pre-wrap';
+      document.body.appendChild(box);
+      const ice = c => { const pc = c && c.peerConnection; return pc ? (pc.connectionState || pc.iceConnectionState) : '-'; };
+      const pg = id => { const i = pages().findIndex(x => x.id === id); return i < 0 ? '?' : i + 1; };
+      setInterval(() => {
+        const P = this.peer, L = [];
+        L.push(`board ${activeBoard ? boardName(activeBoard) : 'My board'}  page ${pg(curPage)}  ${JOIN_CODE ? 'STUDENT LINK' : 'tutor'}`);
+        L.push(`role ${this.role}${this.tutorClient ? ' (my other device hosts)' : ''}  connected ${this.connected}  status ${this.status || '-'}`);
+        L.push(`peer ${P ? (P.destroyed ? 'destroyed' : P.disconnected ? 'signal lost' : P.open ? 'open' : 'opening') : 'none'}  ${P && P.id ? P.id.slice(0, 10) : ''}  connecting ${!!this.connecting}`);
+        if (this.role !== 'host') L.push(`link to host ${this.hostConn ? (this.hostConn.open ? 'open' : 'not open') + ' / ' + ice(this.hostConn) : 'none'}`);
+        else L.push(`devices connected to me ${this.conns.size}  waiting ${this.pending.size}`);
+        for (const [k, e] of this.presMap) { const pr = e.pres || {}; L.push(` ${k.slice(0, 10)} ${pr.tu ? 'tutor ' : 'student'} page ${pr.view ? pg(pr.view.p) : '-'}${k === this.leadPeer ? '  <- lead' : ''}`); }
+        L.push(`follow ${this.followPage}  following ${this.following || '-'}`);
+        box.textContent = L.join('\n');
+      }, 1000);
+    }
     /* iPad Safari cuts live connections while it's in the background without saying so:
        when the page comes back after a while, reconnect */
     let hiddenAt = 0;
@@ -3311,16 +3330,22 @@ const Live = {
     };
     setTimeout(tick, 700);
   },
-  heard: new Map(), hbOK: new Set(),
+  dead: new Map(),
+  /* a connection whose other end has gone (a reloaded or sleeping device) can look open for a long time:
+     drop it once the browser itself reports the link as broken for a few seconds, so everyone reconnects
+     to the device that is really hosting. (Uses the connection's own state, not timers, so a page in the
+     background that runs its timers slowly is never dropped by mistake.) */
   heartbeat() {
-    const now = Date.now(), quiet = id => this.hbOK.has(id) && now - (this.heard.get(id) || now) > 8000;
-    if (this.role === 'host') {
-      this.broadcast({ type: 'hb' });
-      for (const [id, c] of [...this.conns]) if (quiet(id)) { this.hbOK.delete(id); try { c.conn.close(); } catch {} }
-    } else if (this.hostConn && this.hostConn.open) {
-      try { this.hostConn.send({ type: 'hb' }); } catch {}
-      if (quiet('host')) { this.hbOK.delete('host'); this.heard.delete('host'); try { this.hostConn.close(); } catch {} }
-    }
+    const now = Date.now();
+    const broken = (id, c) => {
+      const pc = c && c.peerConnection, st = pc && (pc.connectionState || pc.iceConnectionState);
+      if (!pc || !['failed', 'closed', 'disconnected'].includes(st)) { this.dead.delete(id); return false; }
+      if (st !== 'disconnected') return true;
+      if (!this.dead.has(id)) this.dead.set(id, now);
+      return now - this.dead.get(id) > 6000;
+    };
+    if (this.role === 'host') { for (const [id, c] of [...this.conns]) if (broken(id, c.conn)) { this.dead.delete(id); try { c.conn.close(); } catch {} } }
+    else if (this.hostConn && broken('host', this.hostConn)) { this.dead.delete('host'); try { this.hostConn.close(); } catch {} }
   },
   wake() {
     if (!window.Peer) return;
@@ -3361,7 +3386,7 @@ const Live = {
     const c = this.peer.connect('mtb-' + this.code, { reliable: true, metadata: { s: this.code } });
     const t = setTimeout(() => { if (!c.open) { this.connecting = false; try { c.close(); } catch {} this.retry(); } }, 12000);
     this.connAttempt = c;
-    c.on('open', () => { clearTimeout(t); this.connecting = false; this.hostConn = c; this.heard.set('host', Date.now()); this.hbOK.delete('host'); if (this.status !== 'connected') this.status = 'knocking'; this.renderChip(); this.hello(c); });
+    c.on('open', () => { clearTimeout(t); this.connecting = false; this.hostConn = c; if (this.status !== 'connected') this.status = 'knocking'; this.renderChip(); this.hello(c); });
     c.on('data', d => this.onData(d, 'host'));
     c.on('close', () => {
       clearTimeout(t); this.connecting = false;
@@ -3377,8 +3402,7 @@ const Live = {
   /* ----- shared ----- */
   onData(d, from) {
     if (!d || typeof d !== 'object') return;
-    this.heard.set(from, Date.now());
-    if (d.type === 'hb') { this.hbOK.add(from); return; }
+    if (d.type === 'hb') return;
     if (from === 'host') {
       if (d.type === 'denied') { this.status = 'denied'; this.renderChip(); this.renderPop(); toast('This link isn’t active anymore — ask your tutor for a new one.', 6000); return; }
       if (d.type === 'wait') { this.status = 'admit'; this.renderChip(); this.renderPop(); toast('Your tutor will let you in shortly…', 4000); return; }
