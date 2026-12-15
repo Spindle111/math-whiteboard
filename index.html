@@ -3207,6 +3207,9 @@ const Live = {
       for (const ev of ['pointerdown', 'wheel', 'keydown']) window.addEventListener(ev, used, { capture: true, passive: true });
     }
     setInterval(() => this.flushPres(), 50);
+    /* heartbeat: a connection whose other end has gone (a reloaded or sleeping device) can look open for
+       a long time; drop it after 8 s of silence so everyone reconnects to the device that is really hosting */
+    setInterval(() => this.heartbeat(), 2000);
     /* iPad Safari cuts live connections while it's in the background without saying so:
        when the page comes back after a while, reconnect */
     let hiddenAt = 0;
@@ -3258,7 +3261,6 @@ const Live = {
     this.renderChip();
   },
   becomeClient(code) {
-    this.catchUp = true;
     this.tutorClient = true; this.clientCode = code; this.role = 'student'; this.code = code; this.status = 'connecting'; this.lastHostPage = null;
     const peer = this.peer = new Peer(PEER_OPTS);
     peer.on('open', id => { if (this.peer !== peer) return; this.me = id; this.connectHost(); });
@@ -3309,6 +3311,17 @@ const Live = {
     };
     setTimeout(tick, 700);
   },
+  heard: new Map(), hbOK: new Set(),
+  heartbeat() {
+    const now = Date.now(), quiet = id => this.hbOK.has(id) && now - (this.heard.get(id) || now) > 8000;
+    if (this.role === 'host') {
+      this.broadcast({ type: 'hb' });
+      for (const [id, c] of [...this.conns]) if (quiet(id)) { this.hbOK.delete(id); try { c.conn.close(); } catch {} }
+    } else if (this.hostConn && this.hostConn.open) {
+      try { this.hostConn.send({ type: 'hb' }); } catch {}
+      if (quiet('host')) { this.hbOK.delete('host'); this.heard.delete('host'); try { this.hostConn.close(); } catch {} }
+    }
+  },
   wake() {
     if (!window.Peer) return;
     if (JOIN_CODE) {
@@ -3348,7 +3361,7 @@ const Live = {
     const c = this.peer.connect('mtb-' + this.code, { reliable: true, metadata: { s: this.code } });
     const t = setTimeout(() => { if (!c.open) { this.connecting = false; try { c.close(); } catch {} this.retry(); } }, 12000);
     this.connAttempt = c;
-    c.on('open', () => { clearTimeout(t); this.connecting = false; this.hostConn = c; if (this.status !== 'connected') this.status = 'knocking'; this.renderChip(); this.hello(c); });
+    c.on('open', () => { clearTimeout(t); this.connecting = false; this.hostConn = c; this.heard.set('host', Date.now()); this.hbOK.delete('host'); if (this.status !== 'connected') this.status = 'knocking'; this.renderChip(); this.hello(c); });
     c.on('data', d => this.onData(d, 'host'));
     c.on('close', () => {
       clearTimeout(t); this.connecting = false;
@@ -3364,6 +3377,8 @@ const Live = {
   /* ----- shared ----- */
   onData(d, from) {
     if (!d || typeof d !== 'object') return;
+    this.heard.set(from, Date.now());
+    if (d.type === 'hb') { this.hbOK.add(from); return; }
     if (from === 'host') {
       if (d.type === 'denied') { this.status = 'denied'; this.renderChip(); this.renderPop(); toast('This link isn’t active anymore — ask your tutor for a new one.', 6000); return; }
       if (d.type === 'wait') { this.status = 'admit'; this.renderChip(); this.renderPop(); toast('Your tutor will let you in shortly…', 4000); return; }
@@ -3492,20 +3507,15 @@ const Live = {
   followTutorPage() {
     if (!this.followPage || !this.connected) return;
     const hostId = this.code ? 'mtb-' + this.code : null;
-    /* a device that has just (re)connected first catches up with the tutor device used most recently,
-       so coming back to it doesn't pull everyone back to where it was */
-    if (this.catchUp) {
-      let best = null, bestAct = -1;
-      for (const [peer, e] of this.presMap) { const pr = e.pres || {}; if (!pr.tu && peer !== hostId) continue; const a = isNum(pr.act) ? pr.act : 0; if (a > bestAct || (a === bestAct && peer === hostId)) { best = peer; bestAct = a; } }
-      const v = best && (this.presMap.get(best).pres || {}).view;
-      if (v && isStr(v.p, 48) && recs.get(v.p) && !recs.get(v.p).del) { this.catchUp = false; this.leadPeer = best; if (v.p !== curPage) goPage(v.p); }
-    }
     for (const [peer, e] of this.presMap) {
       const pr = e.pres || {};
       if (!pr.tu && peer !== hostId) continue;
       const act = isNum(pr.act) ? pr.act : 0, seen = this.tutorAct.get(peer);
       this.tutorAct.set(peer, act);
       if (seen !== undefined && act !== seen) this.leadPeer = peer;
+      /* when two of the tutor's devices (re)connect, the one used more recently leads,
+         so a device that was reloaded or sat in the background catches up instead of pulling everyone back */
+      else if (seen === undefined && act > (isNum(this.myPres.act) ? this.myPres.act : 0)) this.leadPeer = peer;
     }
     const e = this.leadPeer && this.presMap.get(this.leadPeer); if (!e) return;
     const v = (e.pres || {}).view, p = v && v.p;
