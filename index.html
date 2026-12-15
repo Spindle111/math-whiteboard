@@ -1131,6 +1131,7 @@ function goPage(id, silent) {
   renderPage();
   V = savedView(id) || defaultView();
   applyView(true); updatePageUI(); Live.viewChanged(); if (typeof LiveInk !== 'undefined') LiveInk.redraw();
+  if (!silent) TutorPage.send();
 }
 function updatePageUI() {
   const ps = pages(), i = ps.findIndex(p => p.id === curPage);
@@ -3009,6 +3010,12 @@ const Cloud = {
          and each would keep "correcting" the other forever. */
       if (this.studentsAhead(d)) this.pushStudents();
     }, err => this.fail(err));
+    /* page turns on the tutor's own devices, for when they can't reach each other directly */
+    this.unsubPage = F.onSnapshot(F.doc(this.db, 'tutors', TUTOR_CODE + '_page'), snap => {
+      if (!snap.exists()) return;
+      let d = null; try { d = JSON.parse(snap.data().j); } catch { d = null; }
+      TutorPage.receive(d);
+    }, () => {});
     /* the board look is kept in its own small document, so the student-list document stays exactly as every version writes it */
     this.unsubLook = F.onSnapshot(F.doc(this.db, 'tutors', TUTOR_CODE + '_look'), snap => {
       let l = null;
@@ -3532,7 +3539,7 @@ const Live = {
     const pr = recs.get(p); if (!pr || pr.del) return;
     if (!this.followPage || p === this.lastHostPage) return;
     this.lastHostPage = p;
-    if (p !== curPage) goPage(p);
+    if (p !== curPage) TutorPage.quiet(() => goPage(p));
   },
   /* the tutor's own devices keep to the same page: whichever one was touched last leads, the others go to its page */
   followTutorPage() {
@@ -3557,7 +3564,7 @@ const Live = {
     /* don't change page mid-stroke or mid-sentence: catch up as soon as it's finished */
     if (action || pinch || textEdit) { if (!this.followTimer) this.followTimer = setInterval(() => { if (action || pinch || textEdit) return; clearInterval(this.followTimer); this.followTimer = 0; this.syncHostPage(); }, 150); return; }
     this.leadKey = key;
-    if (p !== curPage) goPage(p);
+    if (p !== curPage) TutorPage.quiet(() => goPage(p));
   },
   followTutor() {
     const hostId = 'mtb-' + this.code;
@@ -3601,7 +3608,7 @@ const Live = {
     if ($('#studentsPop') && $('#studentsPop').classList.contains('open')) renderStudentsPop();
   },
   jumpTo(d) {
-    if (recs.get(d.p) && !recs.get(d.p).del && d.p !== curPage) goPage(d.p);
+    if (recs.get(d.p) && !recs.get(d.p).del && d.p !== curPage) TutorPage.quiet(() => goPage(d.p));
     const a = viewArea(), z = isNum(d.w) && isNum(d.h) && d.w > 0 && d.h > 0 ? Math.min(a.w / d.w, a.h / d.h) : d.z;
     V = { z, tx: a.x + a.w / 2 - d.cx * z, ty: a.y + a.h / 2 - d.cy * z }; applyView(true);
   },
@@ -3743,6 +3750,31 @@ async function handlePairing() {
   store.set('mb.tutorCode', PAIR_CODE);
   location.replace(location.pathname);
 }
+/* ---------- Page turns between the tutor's own devices, through the online save ----------
+   The tutor's devices normally keep to the same page over their direct live link. When that link
+   can't be made (some home networks block it), a page turn is also passed on through the online
+   save, so the other device still follows. */
+const TutorPage = {
+  dev: Math.random().toString(36).slice(2, 10), remote: false, last: null,
+  linked() { for (const e of Live.presMap.values()) if (e.pres && e.pres.tu) return true; return false; },
+  quiet(fn) { this.remote = true; try { fn(); } finally { this.remote = false; } },
+  send() {
+    if (this.remote || JOIN_CODE || !Cloud.ok || !Cloud.db || this.linked()) return;
+    const d = { b: activeBoard || '', p: curPage, d: this.dev, t: Date.now() };
+    this.last = d.b + '|' + d.p;
+    try { Cloud.F.setDoc(Cloud.F.doc(Cloud.db, 'tutors', TUTOR_CODE + '_page'), { j: JSON.stringify(d) }).catch(() => {}); } catch {}
+  },
+  receive(d) {
+    if (!d || typeof d !== 'object' || d.d === this.dev || !isStr(d.p, 48) || JOIN_CODE) return;
+    if ((d.b || '') !== (activeBoard || '') || this.linked()) return;
+    const pg = recs.get(d.p);
+    if (!pg) { const n = (d.n || 0) + 1; if (n <= 20) setTimeout(() => this.receive(Object.assign({}, d, { n })), 1000); return; } // the new page may still be on its way
+    if (pg.del || d.p === curPage) return;
+    if (action || pinch || textEdit) { setTimeout(() => this.receive(d), 300); return; }
+    this.quiet(() => goPage(d.p));
+  }
+};
+
 /* ---------- Boards page: every board as a card (opens from the board chip) ---------- */
 const Thumbs = {
   mem: new Map(), dirty: false, timer: 0,
