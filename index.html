@@ -1102,7 +1102,7 @@ function applyView(fromFollow) {
   fitKind = detectFit();
   views[curPage] = { z: V.z, tx: V.tx, ty: V.ty, fit: fitKind };
   if (!fromFollow && Live.following) Live.unfollow();
-  renderSelection(); Live.viewChanged(); renderPeers();
+  renderSelection(); Live.viewChanged(); renderPeers(); TutorPage.viewSoon();
   if (textEdit) closeTextEditor(true);
 }
 function screenToWorld(cx, cy) { const b = board.getBoundingClientRect(); return { x: (cx - b.left - V.tx) / V.z, y: (cy - b.top - V.ty) / V.z }; }
@@ -3600,12 +3600,15 @@ const Live = {
     const v = (e.pres || {}).view, p = v && v.p;
     if (!isStr(p, 48)) return;
     const pg = recs.get(p); if (!pg || pg.del) return;
-    const key = this.leadPeer + '|' + p;
+    const lact = isNum((e.pres || {}).act) ? e.pres.act : 0, mine = isNum(this.myPres.act) ? this.myPres.act : 0;
+    if (mine > lact) return; // this device was used more recently: it leads
+    const key = [this.leadPeer, p, v.cx, v.cy, v.z, v.w, v.h].join('|');
     if (key === this.leadKey) return;
     /* don't change page mid-stroke or mid-sentence: catch up as soon as it's finished */
     if (action || pinch || textEdit) { if (!this.followTimer) this.followTimer = setInterval(() => { if (action || pinch || textEdit) return; clearInterval(this.followTimer); this.followTimer = 0; this.syncHostPage(); }, 150); return; }
     this.leadKey = key;
-    if (p !== curPage) TutorPage.quiet(() => goPage(p));
+    if (isNum(v.cx) && isNum(v.cy) && isNum(v.z)) TutorPage.quiet(() => this.jumpTo(v));
+    else if (p !== curPage) TutorPage.quiet(() => goPage(p));
   },
   followTutor() {
     const hostId = 'mtb-' + this.code;
@@ -3799,9 +3802,15 @@ const TutorPage = {
   dev: Math.random().toString(36).slice(2, 10), remote: false, last: null,
   linked() { for (const e of Live.presMap.values()) if (e.pres && e.pres.tu) return true; return false; },
   quiet(fn) { this.remote = true; try { fn(); } finally { this.remote = false; } },
+  viewSoon() {
+    if (this.remote || JOIN_CODE) return;
+    const act = Live.myPres && Live.myPres.act; if (!isNum(act) || (Date.now() % 1e9) - act > 3000) return; // only views this device's user changed
+    clearTimeout(this.vt); this.vt = setTimeout(() => this.send(), 600);
+  },
   send() {
+    clearTimeout(this.vt);
     if (this.remote || JOIN_CODE || !Cloud.ok || !Cloud.db || this.linked()) return;
-    const d = { b: activeBoard || '', p: curPage, d: this.dev, t: Date.now() };
+    const d = { b: activeBoard || '', p: curPage, v: Live.viewObj(), d: this.dev, t: Date.now() };
     this.last = d.b + '|' + d.p;
     try { Cloud.F.setDoc(Cloud.F.doc(Cloud.db, 'tutors', TUTOR_CODE + '_page'), { j: JSON.stringify(d) }).catch(() => {}); } catch {}
   },
@@ -3810,9 +3819,11 @@ const TutorPage = {
     if ((d.b || '') !== (activeBoard || '') || this.linked()) return;
     const pg = recs.get(d.p);
     if (!pg) { const n = (d.n || 0) + 1; if (n <= 20) setTimeout(() => this.receive(Object.assign({}, d, { n })), 1000); return; } // the new page may still be on its way
-    if (pg.del || d.p === curPage) return;
+    if (pg.del) return;
     if (action || pinch || textEdit) { setTimeout(() => this.receive(d), 300); return; }
-    this.quiet(() => goPage(d.p));
+    const v = d.v;
+    if (v && isNum(v.cx) && isNum(v.cy) && isNum(v.z)) this.quiet(() => Live.jumpTo(Object.assign({}, v, { p: d.p })));
+    else if (d.p !== curPage) this.quiet(() => goPage(d.p));
   }
 };
 
