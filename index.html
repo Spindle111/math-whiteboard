@@ -472,6 +472,7 @@ const store = {
 };
 
 const QS = (() => { try { return new URLSearchParams(location.search); } catch { return new URLSearchParams(); } })();
+const START_HASH = location.hash.replace(/^#/, ''); // the address as the page was opened, before it is tidied
 const LINK_CODE = (() => {
   const h = decodeURIComponent((location.hash || '').replace(/^#/, '')).toLowerCase();
   if (h.startsWith('pair-')) return null;
@@ -3989,6 +3990,7 @@ setTool('pen'); updateUndoUI(); updateBoardChip();
   renderPage(); applyView(true); updatePageUI(); updateUndoUI(); syncAddressBar();
   syncLook();
   keepTutorCode(); Live.init(); handlePairing(); Cloud.init();
+  if (!JOIN_CODE && !START_HASH) openBoardsPage(); // the plain address opens the Boards page
   setTimeout(() => { thumbArmed = true; }, 1500);
   Blobs.sweepSoon(9000);
   setInterval(updateSyncWarn, 2000);
