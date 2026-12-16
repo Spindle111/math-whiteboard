@@ -1316,7 +1316,7 @@ function onDown(e) {
   if (touches.length === 2) { cancelAction(); startPinch(); return; }
   if (pointers.size > 1) return;
   const p = screenToWorld(e.clientX, e.clientY); lastWorldPt = p;
-  const pan = S.tool === 'hand' || spaceDown || e.button === 1 || (e.pointerType === 'touch' && penSeen);
+  const pan = S.tool === 'hand' || spaceDown || e.button === 1 || (e.pointerType === 'touch' && penSeen && S.tool !== 'select'); // with the Select tool a finger selects and moves things
   if (pan) { action = { kind: 'pan', sx: e.clientX, sy: e.clientY, tx: V.tx, ty: V.ty }; board.classList.add('panning'); return; }
   switch (S.tool) {
     case 'pen': case 'hl': {
@@ -1344,12 +1344,12 @@ function onDown(e) {
         action = { kind: 'rotate', cx: rh.cx, cy: rh.cy, a0: Math.atan2(p.y - rh.cy, p.x - rh.cx), deg: 0 };
         $('#selTrash').classList.remove('show'); $('#selBar').classList.remove('show'); break;
       }
-      const h = handleRect();
-      if (h && p.x >= h.x - 4 / V.z && p.x <= h.x + h.s + 4 / V.z && p.y >= h.y - 4 / V.z && p.y <= h.y + h.s + 4 / V.z) {
+      const h = handleRect(), slop = (e.pointerType === 'mouse' ? 4 : 14) / V.z; // fingers and pencils get a bigger target
+      if (h && p.x >= h.x - slop && p.x <= h.x + h.s + slop && p.y >= h.y - slop && p.y <= h.y + h.s + slop) {
         const r = recs.get(h.id); action = { kind: 'resize', r: clone(r), b: { ...bbox(h.id) }, sx: p.x, sy: p.y }; break;
       }
       const h2 = handleRectTL();
-      if (h2 && p.x >= h2.x - 4 / V.z && p.x <= h2.x + h2.s + 4 / V.z && p.y >= h2.y - 4 / V.z && p.y <= h2.y + h2.s + 4 / V.z) {
+      if (h2 && p.x >= h2.x - slop && p.x <= h2.x + h2.s + slop && p.y >= h2.y - slop && p.y <= h2.y + h2.s + slop) {
         const r = recs.get(h2.id); action = { kind: 'resize', tl: true, r: clone(r), b: { ...bbox(h2.id) }, sx: p.x, sy: p.y }; break;
       }
       const hit = hitTop(p);
