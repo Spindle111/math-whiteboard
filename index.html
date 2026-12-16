@@ -2449,6 +2449,7 @@ document.addEventListener('pointerdown', e => {
 }, true);
 $('#menuBtn').onclick = () => { buildMenuChips(); openPop($('#menuPop'), $('#menuBtn')); };
 function setPagePane(open) {
+  viewQuietUntil = Date.now() + 1500;
   const p = $('#pagePop'), kind = fitKind, before = paneWidth();
   p.classList.toggle('open', open); store.set('pagePane', open ? 1 : 0);
   document.body.classList.toggle('pane-open', open);
@@ -3613,7 +3614,7 @@ const Live = {
   peerColor(p) { const c = p.presence && p.presence.col; return typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c) ? c : '#868e96'; },
   pushPresence() { this.setPres({ n: this.name || null, col: this.col, view: this.viewObj() }); },
   viewObj() { const a = viewArea(); return { cx: rd((a.x + a.w / 2 - V.tx) / V.z), cy: rd((a.y + a.h / 2 - V.ty) / V.z), z: Math.round(V.z * 1000) / 1000, w: Math.round(a.w / V.z), h: Math.round(a.h / V.z), p: curPage }; },
-  viewChanged() { if (this.myPres) this.setPres({ view: this.viewObj() }); },
+  viewChanged() { if (this.myPres) this.setPres(Object.assign({ view: this.viewObj() }, userView() ? { vu: Date.now() % 1e9 } : {})); },
   cursor(p) { this.setPres({ cur: p ? { x: rd(p.x), y: rd(p.y), p: curPage } : null }); },
   laser(pts) { this.setPres({ las: pts ? { pts, p: curPage } : null }); },
   isLockedStudent() { return !!JOIN_CODE && this.role === 'student' && !this.tutorClient && this.status === 'connected'; },
@@ -3649,7 +3650,7 @@ const Live = {
     const pg = recs.get(p); if (!pg || pg.del) return;
     const lact = isNum((e.pres || {}).act) ? e.pres.act : 0, mine = isNum(this.myPres.act) ? this.myPres.act : 0;
     if (mine > lact) return; // this device was used more recently: it leads
-    const key = [this.leadPeer, p, v.cx, v.cy, v.z, v.w, v.h].join('|');
+    const key = [this.leadPeer, p, (e.pres || {}).vu || 0].join('|'); // only pans/zooms made by hand (not the Pages pane opening) are followed
     if (key === this.leadKey) return;
     /* don't change page mid-stroke or mid-sentence: catch up as soon as it's finished */
     if (action || pinch || textEdit) { if (!this.followTimer) this.followTimer = setInterval(() => { if (action || pinch || textEdit) return; clearInterval(this.followTimer); this.followTimer = 0; this.syncHostPage(); }, 150); return; }
@@ -3845,13 +3846,20 @@ async function handlePairing() {
    The tutor's devices normally keep to the same page over their direct live link. When that link
    can't be made (some home networks block it), a page turn is also passed on through the online
    save, so the other device still follows. */
+/* a view change counts as the tutor's own pan/zoom only if it follows a touch, click or key on this device,
+   and not when it comes from the Pages pane opening/closing, the window resizing, or following another device */
+let viewQuietUntil = 0;
+function userView() {
+  if (TutorPage.remote || Date.now() < viewQuietUntil) return false;
+  const act = Live.myPres && Live.myPres.act;
+  return isNum(act) && (Date.now() % 1e9) - act < 3000;
+}
 const TutorPage = {
   dev: Math.random().toString(36).slice(2, 10), remote: false, last: null,
   linked() { for (const e of Live.presMap.values()) if (e.pres && e.pres.tu) return true; return false; },
   quiet(fn) { this.remote = true; try { fn(); } finally { this.remote = false; } },
   viewSoon() {
-    if (this.remote || JOIN_CODE) return;
-    const act = Live.myPres && Live.myPres.act; if (!isNum(act) || (Date.now() % 1e9) - act > 3000) return; // only views this device's user changed
+    if (JOIN_CODE || !userView()) return; // only views this device's user changed by hand
     clearTimeout(this.vt); this.vt = setTimeout(() => this.send(), 600);
   },
   send() {
@@ -4093,7 +4101,7 @@ setTool('pen'); updateUndoUI(); updateBoardChip();
   Blobs.sweepSoon(9000);
   setInterval(updateSyncWarn, 2000);
 })();
-window.addEventListener('resize', () => { refitView(fitKind); });
+window.addEventListener('resize', () => { viewQuietUntil = Date.now() + 1500; refitView(fitKind); });
 
 window.addEventListener('mathjax-ready', () => { mathReady = true; rerenderAll(); });
 
