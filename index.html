@@ -1190,6 +1190,8 @@ function renderSelection() {
   }
   const h = handleRect();
   if (h) el('rect', { x: h.x, y: h.y, width: h.s, height: h.s, fill: '#fff', stroke: '#4c7dff', 'stroke-width': 1.8, 'vector-effect': 'non-scaling-stroke', rx: 2 / V.z, style: 'cursor:nwse-resize' }, selG);
+  const h2 = handleRectTL();
+  if (h2) el('rect', { x: h2.x, y: h2.y, width: h2.s, height: h2.s, fill: '#fff', stroke: '#4c7dff', 'stroke-width': 1.8, 'vector-effect': 'non-scaling-stroke', rx: 2 / V.z, style: 'cursor:nwse-resize' }, selG);
 }
 function updateTrash() {
   const t = $('#selTrash'); if (!t) return;
@@ -1221,6 +1223,13 @@ function handleRect() {
   const id = [...selection][0], r = recs.get(id); if (!r || !RESIZABLE.has(r.t)) return null;
   const b = bbox(id); if (!b) return null; const s = 12 / V.z, pad = 5 / V.z;
   return { x: b.x + b.w + pad - s / 2, y: b.y + b.h + pad - s / 2, s, id };
+}
+/* pictures also get a resize square in the top left corner */
+function handleRectTL() {
+  const h = handleRect(); if (!h) return null;
+  const r = recs.get(h.id); if (!r || r.t !== 'image') return null;
+  const b = bbox(h.id), pad = 5 / V.z;
+  return { x: b.x - pad - h.s / 2, y: b.y - pad - h.s / 2, s: h.s, id: h.id };
 }
 
 /* =========================================================
@@ -1338,6 +1347,10 @@ function onDown(e) {
       const h = handleRect();
       if (h && p.x >= h.x - 4 / V.z && p.x <= h.x + h.s + 4 / V.z && p.y >= h.y - 4 / V.z && p.y <= h.y + h.s + 4 / V.z) {
         const r = recs.get(h.id); action = { kind: 'resize', r: clone(r), b: { ...bbox(h.id) }, sx: p.x, sy: p.y }; break;
+      }
+      const h2 = handleRectTL();
+      if (h2 && p.x >= h2.x - 4 / V.z && p.x <= h2.x + h2.s + 4 / V.z && p.y >= h2.y - 4 / V.z && p.y <= h2.y + h2.s + 4 / V.z) {
+        const r = recs.get(h2.id); action = { kind: 'resize', tl: true, r: clone(r), b: { ...bbox(h2.id) }, sx: p.x, sy: p.y }; break;
       }
       const hit = hitTop(p);
       if (hit) {
@@ -1531,6 +1544,12 @@ function previewResize(a, p) {
   const nw = Math.max(30, b.w + (p.x - a.sx)), nh = Math.max(30, b.h + (p.y - a.sy));
   if (r.t === 'graph') { r.w = rd(Math.max(140, r.w + p.x - a.sx)); r.h = rd(Math.max(120, r.h + p.y - a.sy)); }
   else if (r.t === 'numline') { r.w = rd(Math.max(140, r.w + p.x - a.sx)); }
+  else if (r.t === 'image' && a.tl) {
+    /* dragging the top left corner: the bottom right corner stays put */
+    const k = Math.max(30, b.w - (p.x - a.sx)) / b.w, ox = a.r.x, oy = a.r.y;
+    r.w = rd(a.r.w * k); r.h = rd(a.r.h * k); r.x = rd(ox + a.r.w - r.w); r.y = rd(oy + a.r.h - r.h);
+    if (Array.isArray(a.r.holes)) r.holes = a.r.holes.map(h => ({ w: rd(h.w * k), pts: h.pts.map(q => [rd(r.x + (q[0] - ox) * k), rd(r.y + (q[1] - oy) * k)]) }));
+  }
   else if (r.t === 'image') { const k = nw / b.w; r.w = rd(a.r.w * k); r.h = rd(a.r.h * k); if (Array.isArray(a.r.holes)) r.holes = a.r.holes.map(h => ({ w: rd(h.w * k), pts: h.pts.map(q => [rd(r.x + (q[0] - r.x) * k), rd(r.y + (q[1] - r.y) * k)]) })); }
   else if (r.t === 'math' || r.t === 'text') { const k = Math.max(nw / b.w, .2); r.size = Math.round(clamp(a.r.size * k, 8, 240)); }
   if (r.rot && (r.t === 'image' || r.t === 'graph')) r.rc = [rd(r.x + r.w / 2), rd(r.y + r.h / 2)];
@@ -2477,35 +2496,59 @@ function pageThumbURL(pid) {
   try { const sv = pageSVGFor(pid, .35); url = URL.createObjectURL(new Blob([sv.svg], { type: 'image/svg+xml' })); } catch (e) {}
   thumbCache.set(pid, { key, url }); return url;
 }
+/* Pages pane thumbnails are kept and only redrawn when their page actually changed,
+   so the pane doesn't flash or reload while you work */
+const paneThumbs = new Map();
+function pageSigs() {
+  const sig = new Map(), base = S.theme + '|';
+  for (const r of recs.values()) if (r.k === 'item' && !r.del) sig.set(r.page, (sig.get(r.page) || '') + r.id + ':' + r.v + ',');
+  return id => { const p = recs.get(id); return base + (p ? p.w + 'x' + p.h + ':' + (p.v || 0) : '') + '|' + (sig.get(id) || ''); };
+}
 function buildPageList(scroll) {
   buildSheetChips();
-  const box = $('#pageList'), keep0 = box.scrollTop; box.innerHTML = '';
-  const ps = pages();
+  const box = $('#pageList'), keep0 = box.scrollTop;
+  const ps = pages(), sigOf = pageSigs();
   for (const id of [...pickedPages]) if (!ps.some(p => p.id === id)) pickedPages.delete(id);
+  for (const id of [...paneThumbs.keys()]) if (!ps.some(p => p.id === id)) paneThumbs.delete(id);
   updatePageBulk();
   $('#pageJump').max = ps.length; $('#pageJump').value = ps.findIndex(p => p.id === curPage) + 1;
   $('#pageJumpOf').textContent = 'of ' + ps.length;
-  let cur = null;
+  let cur = null, delay = 0;
+  const frag = [];
   ps.forEach((p, i) => {
-    const b = document.createElement('button'); b.className = 'pthumb' + (p.id === curPage ? ' on' : '');
-    const box2 = document.createElement('div'); box2.className = 'pimg'; box2.style.background = T().bg;
-    const lab = document.createElement('span'); lab.textContent = i + 1;
-    const tr = document.createElement('span'); tr.className = 'ptrash'; tr.title = 'Delete page';
-    tr.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>';
-    tr.onclick = ev => { ev.stopPropagation(); deletePage(p.id); };
-    const ck = document.createElement('label'); ck.className = 'pcheck'; ck.title = 'Select for deleting';
-    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = pickedPages.has(p.id); ck.appendChild(cb);
-    ck.onclick = ev => ev.stopPropagation();
-    cb.onchange = () => { if (cb.checked) pickedPages.add(p.id); else pickedPages.delete(p.id); b.classList.toggle('picked', cb.checked); updatePageBulk(); };
-    if (cb.checked) b.classList.add('picked');
-    box2.append(ck, tr);
-    b.append(box2, lab);
-    b.onclick = () => goPage(p.id);
-    box.appendChild(b); if (p.id === curPage) cur = b;
-    requestAnimationFrame(() => setTimeout(() => { const u = pageThumbURL(p.id); if (u) { const im = new Image(); im.src = u; im.alt = ''; box2.appendChild(im); } }, i * 15));
+    let c = paneThumbs.get(p.id);
+    if (!c) {
+      const b = document.createElement('button'); b.className = 'pthumb';
+      const box2 = document.createElement('div'); box2.className = 'pimg';
+      const lab = document.createElement('span');
+      const tr = document.createElement('span'); tr.className = 'ptrash'; tr.title = 'Delete page';
+      tr.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>';
+      tr.onclick = ev => { ev.stopPropagation(); deletePage(p.id); };
+      const ck = document.createElement('label'); ck.className = 'pcheck'; ck.title = 'Select for deleting';
+      const cb = document.createElement('input'); cb.type = 'checkbox'; ck.appendChild(cb);
+      ck.onclick = ev => ev.stopPropagation();
+      cb.onchange = () => { if (cb.checked) pickedPages.add(p.id); else pickedPages.delete(p.id); b.classList.toggle('picked', cb.checked); updatePageBulk(); };
+      box2.append(ck, tr);
+      b.append(box2, lab);
+      b.onclick = () => goPage(p.id);
+      c = { b, box2, lab, cb, sig: null, im: null };
+      paneThumbs.set(p.id, c);
+    }
+    c.b.classList.toggle('on', p.id === curPage);
+    c.lab.textContent = i + 1;
+    c.cb.checked = pickedPages.has(p.id); c.b.classList.toggle('picked', c.cb.checked);
+    c.box2.style.background = T().bg;
+    const sg = sigOf(p.id);
+    if (sg !== c.sig) {
+      c.sig = sg;
+      const cc = c;
+      setTimeout(() => { if (cc.sig !== sg) return; const u = pageThumbURL(p.id); if (!u) return; const im = new Image(); im.alt = ''; im.onload = () => { if (cc.sig !== sg) return; if (cc.im) cc.im.replaceWith(im); else cc.box2.appendChild(im); cc.im = im; }; im.src = u; }, (delay++) * 15);
+    }
+    frag.push(c.b);
+    if (p.id === curPage) cur = c.b;
   });
-  const keep = keep0;
-  if (cur && scroll) requestAnimationFrame(() => cur.scrollIntoView({ block: 'nearest' })); else box.scrollTop = keep;
+  if (box.children.length !== frag.length || frag.some((b, i) => box.children[i] !== b)) box.replaceChildren(...frag);
+  if (cur && scroll) requestAnimationFrame(() => cur.scrollIntoView({ block: 'nearest' })); else box.scrollTop = keep0;
 }
 $('#menuPop').addEventListener('click', async e => {
   const a = e.target.closest('[data-act]'); if (!a) return; closePops();
