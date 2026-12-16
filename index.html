@@ -1136,10 +1136,14 @@ function defaultView() { const { w, h } = sheet(); return h / w > 1.6 ? fitWidth
 function goPage(id, silent) {
   if (id === curPage && !silent) return;
   clearSelection(); closeEditors();
+  const prevFit = curPage && recs.get(curPage) ? fitKind : null, prevZ = V && V.z, first = !curPage || !recs.get(curPage);
   curPage = id;
   applySheet();
   renderPage();
-  V = savedView(id) || defaultView();
+  /* every page opens at the same zoom as the page you came from (same fit, or the same zoom from the top) */
+  if (first || !isNum(prevZ)) V = defaultView();
+  else if (prevFit) V = fitOf(prevFit);
+  else { const { w, h } = sheet(), a = viewArea(); V = { z: prevZ, tx: a.x + (a.w - w * prevZ) / 2, ty: h * prevZ <= a.h ? a.y + (a.h - h * prevZ) / 2 : a.y + 12 }; }
   applyView(true); updatePageUI(); Live.viewChanged(); if (typeof LiveInk !== 'undefined') LiveInk.redraw();
   if (!silent) TutorPage.send();
 }
