@@ -537,9 +537,9 @@ const PEER_COLORS = ['#e8590c', '#7048e8', '#0ca678', '#d6336c', '#1c7ed6', '#f5
 
 const S = {
   tool: 'pen', shape: 'line', esize: 2, color: 'ink', hl: 'sky', size: 1, hsize: 0,
-  theme: store.get('mb.theme', 'chalk'), bg: store.get('mb.bg', 'grid'),
+  theme: store.get('mb.theme', 'white'), bg: store.get('mb.bg', 'grid'),
 };
-if (!THEMES[S.theme]) S.theme = 'chalk';
+if (!THEMES[S.theme]) S.theme = 'white';
 if (!BGS[S.bg]) S.bg = 'grid';
 const T = () => THEMES[S.theme];
 /* The paper pattern and board color are one choice made by the tutor. It travels two ways:
