@@ -2091,7 +2091,15 @@ async function isAnswerKeyPage(doc, n) {
     if (/^\s*(answers|solutions|key)\b/i.test(txt)) return true;
     const pairs = txt.match(/\b\d{1,2}\s*[.)\-:]?\s*\(?[A-E]\)?(?=\s|$|,)/g) || [];
     if (pairs.length >= 6 && txt.length < pairs.length * 40) return true;
-    return isAnswerList(txt);
+    if (isAnswerList(txt)) return true;
+    /* a short page with "Key" in it, e.g. a key table titled "Key" */
+    if (txt.length < 600 && /\bkey\b/i.test(txt)) return true;
+    /* a key saved as a picture (no text) at the end of a packet whose other pages have text */
+    if (txt.trim().length < 15 && n > 1) {
+      const prev = await (await doc.getPage(n - 1)).getTextContent();
+      if (prev.items.map(it => it.str).join('').trim().length > 40) return true;
+    }
+    return false;
   } catch (e) { return false; }
 }
 function pdfPicker(doc, fname) {
