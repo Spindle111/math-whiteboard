@@ -2952,6 +2952,16 @@ const Cloud = {
     } catch (e) { console.warn('Online saving unavailable', e); this.tried = true; syncLook(); }
   },
   currentBoardId() { return JOIN_CODE || activeBoard || ('my' + TUTOR_CODE); },
+  /* iPad Safari can leave the online connection stuck after the tab was in the background, so changes
+     from the other devices stop arriving without any error. Drop the connection and make it again;
+     everything open picks up what it missed (unsaved changes are kept and sent). */
+  refreshT: 0,
+  refresh() {
+    if (!this.ok || !this.db || typeof this.F.disableNetwork !== 'function' || Date.now() - this.refreshT < 10000) return;
+    this.refreshT = Date.now();
+    const F = this.F, db = this.db;
+    F.disableNetwork(db).catch(() => {}).then(() => F.enableNetwork(db)).catch(() => {});
+  },
   /* Where this device is up to with the online copy of the open board. Kept with the board's local copy:
      syncT = the newest online change this device has already seen, dirty = changes not yet saved online. */
   syncT: 0, dirty: new Map(), seq: 0, noT: !!store.get('mb.noT', false), listenErr: 0, retryN: 0, subT: 0, saveFails: 0,
@@ -3170,7 +3180,7 @@ function updateSyncWarn() {
     : '';
   w.textContent = txt; w.classList.toggle('show', !!txt);
 }
-window.addEventListener('online', () => { Cloud.saveFails = 0; Cloud.requeue(); Cloud.flushNow(); updateSyncWarn(); });
+window.addEventListener('online', () => { Cloud.refresh(); Cloud.saveFails = 0; Cloud.requeue(); Cloud.flushNow(); updateSyncWarn(); });
 window.addEventListener('offline', updateSyncWarn);
 
 const okStu = x => x && typeof x.key === 'string' && /^[a-z0-9]{6,16}$/.test(x.key) && typeof x.name === 'string' && x.name.length <= 40;
@@ -3346,9 +3356,9 @@ const Live = {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) { hiddenAt = Date.now(); return; }
       const away = hiddenAt ? Date.now() - hiddenAt : 0; hiddenAt = 0;
-      if (away >= 5000) this.wake();
+      if (away >= 5000) { Cloud.refresh(); this.wake(); }
     });
-    window.addEventListener('pageshow', e => { if (e.persisted) this.wake(); });
+    window.addEventListener('pageshow', e => { if (e.persisted) { Cloud.refresh(); this.wake(); } });
     const start = () => { if (JOIN_CODE) this.join(); else { this.ensureHost(); TutorSync.start(); } };
     if (window.Peer) start();
     else { const s = $('#lib-peer'); s.addEventListener('load', start, { once: true }); s.addEventListener('error', () => { if (JOIN_CODE) toast('Couldn’t load the live-session library. Check your internet connection.', 5000); }, { once: true }); }
@@ -3881,7 +3891,7 @@ const TutorPage = {
     if (!d || typeof d !== 'object' || d.d === this.dev || !isStr(d.p, 48) || JOIN_CODE) return;
     if ((d.b || '') !== (activeBoard || '') || this.linked()) return;
     const pg = recs.get(d.p);
-    if (!pg) { const n = (d.n || 0) + 1; if (n <= 20) setTimeout(() => this.receive(Object.assign({}, d, { n })), 1000); return; } // the new page may still be on its way
+    if (!pg) { const n = (d.n || 0) + 1; if (n === 4) Cloud.refresh(); /* the other device has a page this one never got: the online connection may be stuck */ if (n <= 20) setTimeout(() => this.receive(Object.assign({}, d, { n })), 1000); return; } // the new page may still be on its way
     if (pg.del) return;
     if (action || pinch || textEdit) { setTimeout(() => this.receive(d), 300); return; }
     const v = d.v;
