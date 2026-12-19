@@ -2089,7 +2089,9 @@ async function isAnswerKeyPage(doc, n) {
     const txt = tc.items.map(it => it.str).join(' ').replace(/\s+/g, ' ');
     if (/\b(answer\s*key|answer\s*sheet|answers\s*(and|&)\s*explanations|solutions?\s*key|key\s*:)/i.test(txt)) return true;
     if (/^\s*(answers|solutions|key)\b/i.test(txt)) return true;
-    const pairs = txt.match(/\b\d{1,2}\s*[.)\-:]?\s*\(?[A-E]\)?(?=\s|$|,)/g) || [];
+    const pairs = txt.match(/\b\d{1,2}\s*[.)\-:]?\s*\(?[A-K]\)?(?=\s|$|,)/g) || [];
+    /* review packet keys: titled "Review Packet", a short table of set name, question number and answer */
+    if (/\breview\s+packet\b/i.test(txt) && txt.length < 2000 && pairs.length + (txt.match(/\b\d{1,3}\s+-?[\d./]+(?=\s|$)/g) || []).length >= 2) return true;
     if (pairs.length >= 6 && txt.length < pairs.length * 40) return true;
     if (isAnswerList(txt)) return true;
     /* a short page with "Key" in it, e.g. a key table titled "Key" */
