@@ -3265,14 +3265,10 @@ let activeBoard = (() => {
 })();
 const adhocLink = () => `${baseUrl()}#live-${Live.adhoc}`;
 const DIAG = /[?&]diag\b/.test(location.search); // ?diag: show connection details on screen (kept in the address)
-/* this tab has a board open: a reload goes back to it instead of the Boards page */
-function tabOnBoard() { try { sessionStorage.setItem('mb.tabBoard', '1'); } catch {} }
-const TAB_ON_BOARD = (() => { try { return sessionStorage.getItem('mb.tabBoard') === '1'; } catch { return false; } })();
 function syncAddressBar() {
   if (JOIN_CODE) return;
-  /* the tutor's address stays plain, so typing it, a bookmark or the browser's history always opens the Boards page */
   const base = location.pathname + (DIAG ? '?diag' : '');
-  try { history.replaceState(null, '', base); } catch {}
+  try { history.replaceState(null, '', activeBoard ? Students.link(activeBoard).replace(baseUrl(), base) : base); } catch {}
 }
 window.addEventListener('hashchange', () => location.reload());
 if (!JOIN_CODE) BOARD_KEY = activeBoard ? 'mb.board.s.' + activeBoard : 'mb.board';
@@ -3280,7 +3276,6 @@ if (!JOIN_CODE) store.set('mb.activeBoard', activeBoard);
 const boardName = k => k ? (Students.get(k) || {}).name || 'Student' : 'My board';
 let switching = null;
 async function switchBoard(key) {
-  tabOnBoard();
   if (switching) await switching;
   if (key === activeBoard) return;
   switching = (async () => {
@@ -3961,7 +3956,7 @@ function renderStudentsPop() {
   const online = new Set([...Live.conns.values()].map(c => c.s));
   const waiting = new Set([...Live.pending.values()].map(c => c.s));
   const head = mk('div', 'bp-head');
-  const x = mk('button', 'ibtn bp-close'); x.title = 'Back to the board'; x.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>'; x.onclick = () => { tabOnBoard(); closePops(); };
+  const x = mk('button', 'ibtn bp-close'); x.title = 'Back to the board'; x.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>'; x.onclick = closePops;
   head.append(mk('h2', null, 'Boards'), mk('span', 'spacer'), x); page.appendChild(head);
   const grid = mk('div', 'bgrid'); page.appendChild(grid);
   const openIt = key => { closePops(); if (key !== activeBoard) switchBoard(key).then(() => toast(key ? `You’re on ${boardName(key)}’s board. They join with their link.` : 'Opened My board', 3500)); };
@@ -4122,8 +4117,7 @@ setTool('pen'); updateUndoUI(); updateBoardChip();
   renderPage(); applyView(true); updatePageUI(); updateUndoUI(); syncAddressBar();
   syncLook();
   keepTutorCode(); Live.init(); handlePairing(); Cloud.init();
-  if (!JOIN_CODE && !START_HASH && !TAB_ON_BOARD) openBoardsPage();
-  else if (!JOIN_CODE) tabOnBoard(); // the plain address opens the Boards page
+  if (!JOIN_CODE && !START_HASH) openBoardsPage(); // the plain address opens the Boards page
   setTimeout(() => { thumbArmed = true; }, 1500);
   Blobs.sweepSoon(9000);
   setInterval(updateSyncWarn, 2000);
