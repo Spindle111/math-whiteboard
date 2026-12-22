@@ -695,6 +695,7 @@ function ensurePage() {
 }
 
 function afterChange() {
+  try { if (!JOIN_CODE) Students.used(activeBoard); } catch {}
   refreshPagePane(false);
   syncLook();
   if (sheetDirty) { sheetDirty = false; const k = sheetRefit; sheetRefit = null; requestAnimationFrame(() => { applyView(true); }); } // a page changing size keeps the zoom
@@ -3115,6 +3116,8 @@ const Cloud = {
         }
         if (d) mergeLook(d.look);
       }
+      /* once the saved list has been read (so other devices' use counts), clear out boards unused for 3 months */
+      Students.sweep();
       /* Save only when this device knows something the saved copy doesn't. Never save just because the
          saved text looks different: two devices on different versions of the app write it differently,
          and each would keep "correcting" the other forever. */
@@ -3140,7 +3143,7 @@ const Cloud = {
     const list = d && Array.isArray(d.list) ? d.list : [], removed = d && Array.isArray(d.removed) ? d.removed : [];
     const saved = new Map(); for (const st of list) if (st && typeof st.key === 'string') saved.set(st.key, st);
     const gone = new Set(); for (const r of removed) if (r && typeof r.key === 'string') gone.add(r.key);
-    for (const st of Students.list) { const c = saved.get(st.key); if (!c || (st.t || 0) > (isNum(c.t) ? c.t : 0)) return true; }
+    for (const st of Students.list) { const c = saved.get(st.key); if (!c || (st.t || 0) > (isNum(c.t) ? c.t : 0) || (st.u || 0) > (isNum(c.u) ? c.u : 0)) return true; }
     for (const r of Students.removed.slice(-200)) if (!gone.has(r.key)) return true;
     return false;
   },
@@ -3208,11 +3211,34 @@ const Students = {
       const rm = this.removed.find(x => x.key === st.key);
       if (rm && rm.t >= (st.t || 0)) continue;
       const loc = this.get(st.key);
-      if (!loc) { this.list.push({ key: st.key, name: st.name, created: isNum(st.created) ? st.created : Date.now(), t: isNum(st.t) ? st.t : 0 }); changed = true; }
-      else if ((st.t || 0) > (loc.t || 0)) { loc.name = st.name; loc.t = st.t; changed = true; }
+      if (!loc) { this.list.push({ key: st.key, name: st.name, created: isNum(st.created) ? st.created : Date.now(), t: isNum(st.t) ? st.t : 0, u: isNum(st.u) ? st.u : Date.now() }); changed = true; }
+      else {
+        if ((st.t || 0) > (loc.t || 0)) { loc.name = st.name; loc.t = st.t; changed = true; }
+        if (isNum(st.u) && st.u > (loc.u || 0)) { loc.u = st.u; changed = true; }
+      }
     }
     if (changed) this.save();
     return changed;
+  },
+  /* u = when the board was last opened or written on (kept to the day), shared by all the tutor's devices */
+  used(key) {
+    const st = key && this.get(key); if (!st) return;
+    if (Date.now() - (st.u || 0) < 864e5) return;
+    st.u = Date.now(); this.save(); TutorSync.push();
+  },
+  /* boards nobody has opened or written on for 3 months are deleted (never the one that's open) */
+  swept: false,
+  sweep() {
+    if (this.swept || JOIN_CODE) return; this.swept = true;
+    const cutoff = Date.now() - 90 * 864e5, gone = [];
+    for (const st of [...this.list]) {
+      if (!isNum(st.u)) { st.u = Date.now(); continue; } // boards from before this was tracked count from today
+      if (st.key === activeBoard || Math.max(st.u, st.t || 0, st.created || 0) >= cutoff) continue;
+      this.remove(st.key); try { Thumbs.mem.delete(st.key); idb.del(Thumbs.key(st.key)); } catch {}
+      gone.push(st.name);
+    }
+    this.save();
+    if (gone.length) { updateBoardChip(); try { Live.ensureHost(); } catch {} toast(`Deleted ${gone.length === 1 ? gone[0] + '’s board' : gone.length + ' boards (' + gone.join(', ') + ')'}: not used for 3 months`, 6000); }
   },
   link(key) { const st = this.get(key); const slug = (st ? st.name : '').toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 16) || 'board'; return `${baseUrl()}#${slug}-${key}`; },
 };
@@ -3285,7 +3311,7 @@ async function switchBoard(key) {
     clearTimeout(saveT); await Promise.race([Cloud.flushNow(), sleep(3000)]); await saveLocal();
     Cloud.closeBoard(); Blobs.reset();
     Live.beforeSwitch(key);
-    activeBoard = key; store.set('mb.activeBoard', key);
+    activeBoard = key; store.set('mb.activeBoard', key); Students.used(key);
     BOARD_KEY = key ? 'mb.board.s.' + key : 'mb.board';
     recs.clear(); hist.undo = []; hist.redo = []; for (const k in views) delete views[k];
     await loadBoard();
@@ -4116,6 +4142,7 @@ setTool('pen'); updateUndoUI(); updateBoardChip();
   applySheet(); if (!V) V = defaultView();
   renderPage(); applyView(true); updatePageUI(); updateUndoUI(); syncAddressBar();
   syncLook();
+  if (!JOIN_CODE) Students.used(activeBoard);
   keepTutorCode(); Live.init(); handlePairing(); Cloud.init();
   if (!JOIN_CODE && !START_HASH) openBoardsPage(); // the plain address opens the Boards page
   setTimeout(() => { thumbArmed = true; }, 1500);
