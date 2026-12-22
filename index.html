@@ -3348,10 +3348,13 @@ async function switchBoard(key) {
     activeBoard = key; store.set('mb.activeBoard', key); Students.used(key);
     BOARD_KEY = key ? 'mb.board.s.' + key : 'mb.board';
     recs.clear(); hist.undo = []; hist.redo = []; for (const k in views) delete views[k];
+    /* opening a board doesn't make this device the leader: if another of the tutor's devices already has
+       this board open, this one goes to that device's page instead of pulling it back to an old one */
+    viewQuietUntil = Date.now() + 2000; Live.joinedBoard();
     await loadBoard();
     applySheet(); if (!V) V = defaultView();
     renderPage(); applyView(true); updatePageUI(); updateUndoUI(); updateBoardChip(); syncAddressBar();
-    Live.afterSwitch(key); Cloud.openBoard(); syncLook();
+    Live.afterSwitch(key); Cloud.openBoard(); syncLook(); TutorPage.catchUp();
     setTimeout(() => { thumbArmed = true; }, 1500);
   })();
   await switching; switching = null;
@@ -3543,6 +3546,7 @@ const Live = {
     if (this.tutorClient || deadHost) this.disconnectAll();
   },
   beforeSwitch(key) { this.stopHost(); },
+  joinedBoard() { this.myPres.act = 0; this.presDirty = true; this.tutorAct.clear(); this.leadPeer = null; this.leadKey = null; },
   afterSwitch(key) { setTimeout(() => this.ensureHost(), 400); },
   disconnectAll() { this.stopHost(); setTimeout(() => this.ensureHost(), 400); },
   startAdhoc() { this.adhoc = randCode(10); store.set('mb.adhoc', this.adhoc); if (activeBoard !== null) switchBoard(null); else this.ensureHost(); },
@@ -3950,8 +3954,14 @@ const TutorPage = {
     this.last = d.b + '|' + d.p;
     try { Cloud.F.setDoc(Cloud.F.doc(Cloud.db, 'tutors', TUTOR_CODE + '_page'), { j: JSON.stringify(d) }).catch(() => {}); } catch {}
   },
+  /* after opening a board: if another of the tutor's devices is on it (turned a page in the last few hours), go to its page */
+  catchUp() {
+    const d = this.lastDoc;
+    if (d && (d.b || '') === (activeBoard || '') && Date.now() - (d.t || 0) < 6 * 3600e3) this.receive(Object.assign({}, d, { n: 0 }));
+  },
   receive(d) {
     if (!d || typeof d !== 'object' || d.d === this.dev || !isStr(d.p, 48) || JOIN_CODE) return;
+    if (!d.n) this.lastDoc = d;
     if ((d.b || '') !== (activeBoard || '') || this.linked()) return;
     const pg = recs.get(d.p);
     if (!pg) { const n = (d.n || 0) + 1; if (n === 4) Cloud.refresh(); /* the other device has a page this one never got: the online connection may be stuck */ if (n <= 20) setTimeout(() => this.receive(Object.assign({}, d, { n })), 1000); return; } // the new page may still be on its way
