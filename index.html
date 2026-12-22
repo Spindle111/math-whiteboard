@@ -697,7 +697,7 @@ function ensurePage() {
 function afterChange() {
   refreshPagePane(false);
   syncLook();
-  if (sheetDirty) { sheetDirty = false; const k = sheetRefit; sheetRefit = null; requestAnimationFrame(() => { if (k && !tutorFrame()) V = fitOf(k); applyView(true); }); }
+  if (sheetDirty) { sheetDirty = false; const k = sheetRefit; sheetRefit = null; requestAnimationFrame(() => { applyView(true); }); } // a page changing size keeps the zoom
   if (pagesDirty) {
     pagesDirty = false;
     const ps = pages();
@@ -1123,8 +1123,9 @@ function fitContent() {
   V = fitKind && fitKind !== 'w' && sameView(V, all) && wv.z > all.z * 1.02 ? wv : all; applyView();
 }
 /* after the screen or the Pages pane changes size: a fitted view stays fitted */
+/* the Pages pane opening/closing or the window changing size never changes the zoom: the view just stays where it was */
 function refitView(kind, shiftX) {
-  if (kind) V = fitOf(kind); else if (shiftX) V.tx += shiftX;
+  if (shiftX) V.tx += shiftX;
   applyView(true);
 }
 function savedView(id) { const v = views[id]; return v ? (v.fit ? fitOf(v.fit) : { z: v.z, tx: v.tx, ty: v.ty }) : null; }
@@ -1140,9 +1141,8 @@ function goPage(id, silent) {
   curPage = id;
   applySheet();
   renderPage();
-  /* every page opens at the same zoom as the page you came from (same fit, or the same zoom from the top) */
+  /* every page opens at exactly the same zoom as the page you came from (only the tutor changes the zoom), from the top */
   if (first || !isNum(prevZ)) V = defaultView();
-  else if (prevFit) V = fitOf(prevFit);
   else { const { w, h } = sheet(), a = viewArea(); V = { z: prevZ, tx: a.x + (a.w - w * prevZ) / 2, ty: h * prevZ <= a.h ? a.y + (a.h - h * prevZ) / 2 : a.y + 12 }; }
   applyView(true); updatePageUI(); Live.viewChanged(); if (typeof LiveInk !== 'undefined') LiveInk.redraw();
   if (!silent) TutorPage.send();
@@ -2222,8 +2222,8 @@ async function importPdf(file) {
     });
     commit(list);
     $('#toast').classList.remove('show');
-    if (firstPage !== curPage) goPage(firstPage);
-    setTool('pen'); fitContent();
+    if (firstPage !== curPage) goPage(firstPage); else goPage(curPage, true); // same zoom as before, from the top of the page
+    setTool('pen');
     toast(shots.length > 1 ? `Added ${shots.length} pages — click the page number at the top to jump between them.` : 'Page added — write on it with the pen.', 4500);
     if (LOCAL_IMG.local && typeof Live !== 'undefined' && Live.others().length) setTimeout(() => toast('PDF pages stay on your screen only — they aren’t sent to others in the session.', 4500), 4600);
   } catch (e) { toast('Something went wrong importing that PDF.', 4000); }
