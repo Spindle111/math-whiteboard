@@ -2142,16 +2142,50 @@ function pdfPicker(doc, fname) {
       const lab = document.createElement('span'); lab.textContent = i;
       const ck = document.createElement('i'); ck.textContent = '✓';
       t.append(ph, lab, ck);
+      t.dataset.n = i;
       t.onclick = e => {
+        if (e.detail && dragSel.used) { dragSel.used = false; return; } // a mouse press already did this (see below)
         touched.add(i);
         if (picked.has(i)) picked.delete(i); else { if (picked.size >= LIMIT) { toast(`You can add up to ${LIMIT} pages at a time.`); return; } picked.add(i); }
         update();
       };
       grid.appendChild(t); tiles.push(t);
     }
+    /* with a mouse or pen: press on a page and drag to another to tick (or untick) every page from the first to that one */
+    const dragSel = { on: false, add: true, used: false, y: 0, raf: 0, start: 0, before: null };
+    let warned = false;
+    const setTile = n => {
+      if (!n) return;
+      const lo = Math.min(dragSel.start, n), hi = Math.max(dragSel.start, n);
+      picked.clear(); for (const k of dragSel.before) picked.add(k); // back to how it was before the drag, then apply the range
+      for (let k = lo; k <= hi; k++) {
+        touched.add(k);
+        if (!dragSel.add) picked.delete(k);
+        else if (!picked.has(k)) { if (picked.size >= LIMIT) { if (!warned) { warned = true; toast(`You can add up to ${LIMIT} pages at a time.`); } break; } picked.add(k); }
+      }
+      update();
+    };
+    const tileAt = (x, y) => { const el = document.elementFromPoint(x, y), t = el && el.closest && el.closest('.pdftile'); return t && grid.contains(t) ? +t.dataset.n : 0; };
+    grid.addEventListener('pointerdown', e => {
+      if (e.pointerType === 'touch' || e.button !== 0) return; // fingers tap to tick and swipe to scroll
+      const n = tileAt(e.clientX, e.clientY); if (!n) return;
+      e.preventDefault();
+      dragSel.on = true; dragSel.used = true; dragSel.add = !picked.has(n); dragSel.y = e.clientY; dragSel.start = n; dragSel.before = new Set(picked); warned = false;
+      setTile(n);
+      const scroll = () => { // keep scrolling while the pointer sits near the top or bottom edge
+        if (!dragSel.on) return;
+        const r = grid.getBoundingClientRect(), d = dragSel.y < r.top + 30 ? -12 : dragSel.y > r.bottom - 30 ? 12 : 0;
+        if (d) { grid.scrollTop += d; setTile(tileAt(dragSel.x, Math.min(Math.max(dragSel.y, r.top + 5), r.bottom - 5))); }
+        dragSel.raf = requestAnimationFrame(scroll);
+      };
+      dragSel.x = e.clientX; dragSel.raf = requestAnimationFrame(scroll);
+    });
+    const moveSel = e => { if (!dragSel.on) return; dragSel.x = e.clientX; dragSel.y = e.clientY; const n = tileAt(e.clientX, e.clientY); if (n) setTile(n); };
+    const endSel = () => { if (!dragSel.on) return; dragSel.on = false; cancelAnimationFrame(dragSel.raf); };
+    window.addEventListener('pointermove', moveSel); window.addEventListener('pointerup', endSel); window.addEventListener('pointercancel', endSel);
     all.onclick = () => { picked.clear(); for (let i = 1; i <= Math.min(total, LIMIT); i++) picked.add(i); update(); };
     none.onclick = () => { picked.clear(); update(); };
-    const done = v => { alive = false; $('#modalWrap').classList.remove('open'); m.classList.remove('wide'); res(v); };
+    const done = v => { alive = false; window.removeEventListener('pointermove', moveSel); window.removeEventListener('pointerup', endSel); window.removeEventListener('pointercancel', endSel); $('#modalWrap').classList.remove('open'); m.classList.remove('wide'); res(v); };
     cancel.onclick = () => done(null);
     ok.onclick = () => { if (picked.size) done({ pages: [...picked].sort((a, b) => a - b), erasable: cb.checked }); };
     if (total > 1) isAnswerKeyPage(doc, total).then(isKey => {
