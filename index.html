@@ -3934,8 +3934,13 @@ async function handlePairing() {
 /* a view change counts as the tutor's own pan/zoom only if it follows a touch, click or key on this device,
    and not when it comes from the Pages pane opening/closing, the window resizing, or following another device */
 let viewQuietUntil = 0;
+/* when this device's user last touched, dragged, scrolled or typed: a long pan still counts as by hand right to its end */
+let lastInput = 0;
+for (const ev of ['pointerdown', 'pointerup', 'wheel', 'keydown', 'touchmove']) window.addEventListener(ev, () => { lastInput = Date.now(); }, { capture: true, passive: true });
+window.addEventListener('pointermove', e => { if (e.buttons || e.pointerType === 'touch') lastInput = Date.now(); }, { capture: true, passive: true });
 function userView() {
   if (TutorPage.remote || Date.now() < viewQuietUntil) return false;
+  if (Date.now() - lastInput < 1500) return true;
   const act = Live.myPres && Live.myPres.act;
   return isNum(act) && (Date.now() % 1e9) - act < 3000;
 }
