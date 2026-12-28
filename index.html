@@ -1146,7 +1146,7 @@ function goPage(id, silent) {
   if (first || !isNum(prevZ)) V = defaultView();
   else { const { w, h } = sheet(), a = viewArea(); V = { z: prevZ, tx: a.x + (a.w - w * prevZ) / 2, ty: h * prevZ <= a.h ? a.y + (a.h - h * prevZ) / 2 : a.y + 12 }; }
   applyView(true); updatePageUI(); Live.viewChanged(); if (typeof LiveInk !== 'undefined') LiveInk.redraw();
-  if (!silent) TutorPage.send();
+  if (!silent) TutorPage.send('p');
 }
 function updatePageUI() {
   const ps = pages(), i = ps.findIndex(p => p.id === curPage);
@@ -3378,7 +3378,7 @@ const Live = {
   adhoc: (() => { const a = store.get('mb.adhoc', null); return typeof a === 'string' && /^[a-z0-9]{6,16}$/.test(a) ? a : null; })(),
   name: store.get('mb.name', ''), col: store.get('mb.col', PEER_COLORS[Math.floor(Math.random() * PEER_COLORS.length)]),
   myPres: {}, presDirty: false, followPage: store.get('mb.followPage', true), lastHostPage: null,
-  leadPeer: null, leadKey: null, tv: null, tutorAct: new Map(), followTimer: 0,
+  leadPeer: null, leadKey: null, tv: null, tutorAct: new Map(), tutorVu: new Map(), followTimer: 0,
   init() {
     store.set('mb.col', this.col);
     this.myPres = { n: this.name || null, col: this.col, view: this.viewObj() };
@@ -3546,7 +3546,7 @@ const Live = {
     if (this.tutorClient || deadHost) this.disconnectAll();
   },
   beforeSwitch(key) { this.stopHost(); },
-  joinedBoard() { this.myPres.act = 0; this.presDirty = true; this.tutorAct.clear(); this.leadPeer = null; this.leadKey = null; },
+  joinedBoard() { this.myPres.act = 0; this.presDirty = true; this.tutorAct.clear(); this.tutorVu.clear(); this.leadPeer = null; this.leadKey = null; },
   afterSwitch(key) { setTimeout(() => this.ensureHost(), 400); },
   disconnectAll() { this.stopHost(); setTimeout(() => this.ensureHost(), 400); },
   startAdhoc() { this.adhoc = randCode(10); store.set('mb.adhoc', this.adhoc); if (activeBoard !== null) switchBoard(null); else this.ensureHost(); },
@@ -3580,7 +3580,7 @@ const Live = {
       clearTimeout(t); this.connecting = false;
       if (this.hostConn !== c) return;
       const was = this.status;
-      this.hostConn = null; this.connected = false; this.presMap.clear(); this.viewSynced = false; this.tv = null; this.leadPeer = null; this.leadKey = null; this.tutorAct.clear(); document.body.classList.remove('student-locked');
+      this.hostConn = null; this.connected = false; this.presMap.clear(); this.viewSynced = false; this.tv = null; this.leadPeer = null; this.leadKey = null; this.tutorAct.clear(); this.tutorVu.clear(); document.body.classList.remove('student-locked');
       if (this.following) this.unfollow(true);
       if (this.tutorClient) { this.retakeHost(); return; }
       if (was !== 'denied') { this.status = 'waiting'; if (was === 'connected') toast('Lost connection to the tutor — reconnecting…', 3500); }
@@ -3699,7 +3699,13 @@ const Live = {
   peerColor(p) { const c = p.presence && p.presence.col; return typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c) ? c : '#868e96'; },
   pushPresence() { this.setPres({ n: this.name || null, col: this.col, view: this.viewObj() }); },
   viewObj() { const a = viewArea(); return { cx: rd((a.x + a.w / 2 - V.tx) / V.z), cy: rd((a.y + a.h / 2 - V.ty) / V.z), z: Math.round(V.z * 1000) / 1000, w: Math.round(a.w / V.z), h: Math.round(a.h / V.z), p: curPage }; },
-  viewChanged() { if (this.myPres) this.setPres(Object.assign({ view: this.viewObj() }, userView() ? { vu: Date.now() % 1e9 } : {})); },
+  viewChanged() {
+    if (!this.myPres) return;
+    const view = this.viewObj(), sig = [view.p, view.cx, view.cy, view.z].join(',');
+    /* drawing redraws the board without moving it, and a page turn moves to a new page: neither is a pan */
+    const moved = sig !== this.viewSig && (this.viewSig || '').split(',')[0] === view.p; this.viewSig = sig;
+    this.setPres(Object.assign({ view }, moved && userView() ? { vu: Date.now() % 1e9 } : {}));
+  },
   cursor(p) { this.setPres({ cur: p ? { x: rd(p.x), y: rd(p.y), p: curPage } : null }); },
   laser(pts) { this.setPres({ las: pts ? { pts, p: curPage } : null }); },
   isLockedStudent() { return !!JOIN_CODE && this.role === 'student' && !this.tutorClient && this.status === 'connected'; },
@@ -3722,6 +3728,7 @@ const Live = {
     for (const [peer, e] of this.presMap) {
       const pr = e.pres || {};
       if (!pr.tu && peer !== hostId) continue;
+      if (!this.tutorVu.has(peer)) this.tutorVu.set(peer, pr.vu || 0); // the view it had when first seen doesn't count as a new pan
       const act = isNum(pr.act) ? pr.act : 0, seen = this.tutorAct.get(peer);
       this.tutorAct.set(peer, act);
       if (seen !== undefined && act !== seen) this.leadPeer = peer;
@@ -3740,7 +3747,11 @@ const Live = {
     /* don't change page mid-stroke or mid-sentence: catch up as soon as it's finished */
     if (action || pinch || textEdit) { if (!this.followTimer) this.followTimer = setInterval(() => { if (action || pinch || textEdit) return; clearInterval(this.followTimer); this.followTimer = 0; this.syncHostPage(); }, 150); return; }
     this.leadKey = key;
-    if (isNum(v.cx) && isNum(v.cy) && isNum(v.z)) TutorPage.quiet(() => this.jumpTo(v));
+    /* follow the other device's view (and zoom) only when it was panned or zoomed by hand; a page turn
+       there (or that device taking the lead by being touched) just turns the page here, keeping this zoom */
+    const vu = (e.pres || {}).vu || 0, seenVu = this.tutorVu.get(this.leadPeer);
+    this.tutorVu.set(this.leadPeer, vu);
+    if (vu !== seenVu && isNum(v.cx) && isNum(v.cy) && isNum(v.z)) TutorPage.quiet(() => this.jumpTo(v));
     else if (p !== curPage) TutorPage.quiet(() => goPage(p));
   },
   followTutor() {
@@ -3949,15 +3960,20 @@ const TutorPage = {
   dev: (() => { let v = store.get('mb.dev', null); if (!isStr(v, 16)) { v = Math.random().toString(36).slice(2, 10); store.set('mb.dev', v); } return v; })(),
   remote: false, last: null, started: false,
   linked() { for (const e of Live.presMap.values()) if (e.pres && e.pres.tu) return true; return false; },
-  quiet(fn) { this.remote = true; try { fn(); } finally { this.remote = false; } },
+  quiet(fn) { this.remote = true; try { fn(); } finally { this.remote = false; viewQuietUntil = Math.max(viewQuietUntil, Date.now() + 400); } }, // also covers the redraw a moment later
   viewSoon() {
     if (JOIN_CODE || !userView()) return; // only views this device's user changed by hand
-    clearTimeout(this.vt); this.vt = setTimeout(() => this.send(), 600);
+    const v = Live.viewObj(), sig = [v.p, v.cx, v.cy, v.z].join(',');
+    const samePage = (this.viewSig || '').split(',')[0] === v.p;
+    if (sig === this.viewSig) return; this.viewSig = sig; // the view didn't actually move
+    if (!samePage) return; // a page turn is sent as a page turn (see goPage), not as a pan
+    clearTimeout(this.vt); this.vt = setTimeout(() => this.send('v'), 600);
   },
-  send() {
+  /* k: 'p' = a page turn (or new pages), 'v' = a pan or zoom made by hand */
+  send(k) {
     clearTimeout(this.vt);
     if (this.remote || JOIN_CODE || !this.started || !Cloud.ok || !Cloud.db || this.linked()) return;
-    const d = { b: activeBoard || '', p: curPage, v: Live.viewObj(), d: this.dev, t: Date.now() };
+    const d = { b: activeBoard || '', p: curPage, v: Live.viewObj(), d: this.dev, t: Date.now(), k: k || 'v' };
     this.lastDoc = d;
     this.last = d.b + '|' + d.p;
     try { Cloud.F.setDoc(Cloud.F.doc(Cloud.db, 'tutors', TUTOR_CODE + '_page'), { j: JSON.stringify(d) }).catch(() => {}); } catch {}
@@ -3980,7 +3996,9 @@ const TutorPage = {
     if (pg.del) return;
     if (action || pinch || textEdit) { setTimeout(() => this.receive(d), 300); return; }
     const v = d.v;
-    if (v && isNum(v.cx) && isNum(v.cy) && isNum(v.z)) this.quiet(() => Live.jumpTo(Object.assign({}, v, { p: d.p })));
+    /* a page turn on the other device turns the page here too but keeps this device's zoom; only a pan or zoom made by hand moves the view */
+    if (d.k === 'p') { if (d.p !== curPage) this.quiet(() => goPage(d.p)); }
+    else if (v && isNum(v.cx) && isNum(v.cy) && isNum(v.z)) this.quiet(() => Live.jumpTo(Object.assign({}, v, { p: d.p })));
     else if (d.p !== curPage) this.quiet(() => goPage(d.p));
   }
 };
