@@ -3159,9 +3159,9 @@ const Cloud = {
     }, err => this.fail(err));
     /* page turns on the tutor's own devices, for when they can't reach each other directly */
     this.unsubPage = F.onSnapshot(F.doc(this.db, 'tutors', TUTOR_CODE + '_page'), snap => {
-      if (!snap.exists()) return;
-      let d = null; try { d = JSON.parse(snap.data().j); } catch { d = null; }
-      TutorPage.receive(d);
+      let d = null; try { d = snap.exists() ? JSON.parse(snap.data().j) : null; } catch { d = null; }
+      if (!TutorPage.started) { if (d && typeof d === 'object' && isStr(d.p, 48)) TutorPage.lastDoc = d; TutorPage.started = true; TutorPage.opened(); return; }
+      if (d) TutorPage.receive(d);
     }, () => {});
     /* the board look is kept in its own small document, so the student-list document stays exactly as every version writes it */
     this.unsubLook = F.onSnapshot(F.doc(this.db, 'tutors', TUTOR_CODE + '_look'), snap => {
@@ -3354,7 +3354,7 @@ async function switchBoard(key) {
     await loadBoard();
     applySheet(); if (!V) V = defaultView();
     renderPage(); applyView(true); updatePageUI(); updateUndoUI(); updateBoardChip(); syncAddressBar();
-    Live.afterSwitch(key); Cloud.openBoard(); syncLook(); TutorPage.catchUp();
+    Live.afterSwitch(key); Cloud.openBoard(); syncLook(); if (TutorPage.started) TutorPage.opened();
     setTimeout(() => { thumbArmed = true; }, 1500);
   })();
   await switching; switching = null;
@@ -3945,7 +3945,9 @@ function userView() {
   return isNum(act) && (Date.now() % 1e9) - act < 3000;
 }
 const TutorPage = {
-  dev: Math.random().toString(36).slice(2, 10), remote: false, last: null,
+  /* which device this is, kept across reloads, so a device knows its own earlier page turns */
+  dev: (() => { let v = store.get('mb.dev', null); if (!isStr(v, 16)) { v = Math.random().toString(36).slice(2, 10); store.set('mb.dev', v); } return v; })(),
+  remote: false, last: null, started: false,
   linked() { for (const e of Live.presMap.values()) if (e.pres && e.pres.tu) return true; return false; },
   quiet(fn) { this.remote = true; try { fn(); } finally { this.remote = false; } },
   viewSoon() {
@@ -3954,19 +3956,24 @@ const TutorPage = {
   },
   send() {
     clearTimeout(this.vt);
-    if (this.remote || JOIN_CODE || !Cloud.ok || !Cloud.db || this.linked()) return;
+    if (this.remote || JOIN_CODE || !this.started || !Cloud.ok || !Cloud.db || this.linked()) return;
     const d = { b: activeBoard || '', p: curPage, v: Live.viewObj(), d: this.dev, t: Date.now() };
+    this.lastDoc = d;
     this.last = d.b + '|' + d.p;
     try { Cloud.F.setDoc(Cloud.F.doc(Cloud.db, 'tutors', TUTOR_CODE + '_page'), { j: JSON.stringify(d) }).catch(() => {}); } catch {}
   },
-  /* after opening a board: if another of the tutor's devices is on it (turned a page in the last few hours), go to its page */
-  catchUp() {
+  /* when a board opens (or the site loads): if the tutor's other device was last on this board, go to its page;
+     otherwise this device is first, so it tells the others where it is */
+  opened() {
     const d = this.lastDoc;
-    if (d && (d.b || '') === (activeBoard || '') && Date.now() - (d.t || 0) < 6 * 3600e3) this.receive(Object.assign({}, d, { n: 0 }));
+    if (d && (d.b || '') === (activeBoard || '') && d.d !== this.dev) this.receive(Object.assign({}, d, { n: 0 }));
+    else this.send();
   },
   receive(d) {
-    if (!d || typeof d !== 'object' || d.d === this.dev || !isStr(d.p, 48) || JOIN_CODE) return;
+    if (!d || typeof d !== 'object' || !isStr(d.p, 48) || JOIN_CODE) return;
     if (!d.n) this.lastDoc = d;
+    if (d.d === this.dev) return;
+    if (!this.started) return; // before this device has opened its board (see opened)
     if ((d.b || '') !== (activeBoard || '') || this.linked()) return;
     const pg = recs.get(d.p);
     if (!pg) { const n = (d.n || 0) + 1; if (n === 4) Cloud.refresh(); /* the other device has a page this one never got: the online connection may be stuck */ if (n <= 20) setTimeout(() => this.receive(Object.assign({}, d, { n })), 1000); return; } // the new page may still be on its way
