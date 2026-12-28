@@ -683,6 +683,32 @@ function updateUndoUI() {
 function pages() {
   return [...recs.values()].filter(r => r.k === 'page' && !r.del).sort((a, b) => a.z - b.z || (a.id < b.id ? -1 : 1));
 }
+/* Pages are kept in order by a number (z). Adding pages again and again in the same spot halves the gap each time,
+   until two pages get the same number and come out in a random order. Re-number all pages 1000 apart when that happens.
+   Pages that already ended up with the same number are put back in PDF page order. */
+function pdfPos(pid) { for (const r of recs.values()) if (r.k === 'item' && !r.del && r.page === pid && isNum(r.pn)) return [String(r.fn || ''), r.pn]; return null; }
+function respacedPages() {
+  const ps = pages(), out = [];
+  for (let i = 0; i < ps.length;) { // fix the order inside each group of pages sharing one number
+    let j = i + 1; while (j < ps.length && Math.abs(ps[j].z - ps[i].z) < 1e-9 * Math.max(1, Math.abs(ps[i].z))) j++;
+    const grp = ps.slice(i, j);
+    if (grp.length > 1) grp.sort((a, b) => { const x = pdfPos(a.id), y = pdfPos(b.id); return x && y && x[0] === y[0] ? x[1] - y[1] : 0; });
+    out.push(...grp); i = j;
+  }
+  return out.map((p, i) => Object.assign(clone(p), { z: (i + 1) * 1000 })).filter(p => p.z !== recs.get(p.id).z);
+}
+/* before adding n pages after the current one: make sure there is room; returns the page changes needed (if any) */
+function makeRoom(n) {
+  const gap = () => { const ps = pages(), i = ps.findIndex(p => p.id === curPage); const a = ps[i] ? ps[i].z : 0, b = ps[i + 1] ? ps[i + 1].z : a + 2000; return { a, b }; };
+  let { a, b } = gap();
+  if (b - a > (n + 1) * 1e-6 * Math.max(1, Math.abs(a))) return { a, b, fix: [] };
+  const fix = respacedPages(); putRecords(fix); ({ a, b } = gap());
+  return { a, b, fix };
+}
+function repairPageOrder() { // on opening a board: pages that share a number get put back in order
+  const ps = pages();
+  for (let i = 1; i < ps.length; i++) if (Math.abs(ps[i].z - ps[i - 1].z) < 1e-9 * Math.max(1, Math.abs(ps[i].z))) { const fix = respacedPages(); if (fix.length) putRecords(fix); return; }
+}
 function pageItems(pid = curPage) {
   return [...recs.values()].filter(r => r.k === 'item' && !r.del && r.page === pid).sort((a, b) => a.z - b.z);
 }
@@ -1157,10 +1183,9 @@ function updatePageUI() {
 function stepPage(d) {
   if (Live.isLockedStudent && Live.isLockedStudent()) return; const ps = pages(), i = ps.findIndex(p => p.id === curPage); const n = ps[i + d]; if (n) goPage(n.id); }
 function addPage(afterCopy) {
-  const ps = pages(), i = ps.findIndex(p => p.id === curPage);
-  const a = ps[i] ? ps[i].z : 0, b = ps[i + 1] ? ps[i + 1].z : a + 2000;
+  const { a, b, fix } = makeRoom(1);
   const id = 'p' + uid();
-  const cs = sheet(), list = [{ id, k: 'page', del: 0, z: a + (b - a) / 2, w: cs.w, h: cs.h }];
+  const cs = sheet(), list = [...fix, { id, k: 'page', del: 0, z: a + (b - a) / 2, w: cs.w, h: cs.h }];
   if (afterCopy) for (const r of pageItems()) { const c = clone(r); c.id = uid(); c.page = id; c.z = nextZ(); list.push(c); }
   commit(list); goPage(id);
 }
@@ -2240,9 +2265,8 @@ async function importPdf(file) {
     }
     doc.destroy();
     for (const s of shots) s.src = await Blobs.add(s.src);
-    const W = 760, list = [];
-    const ps = pages(), idx = ps.findIndex(p => p.id === curPage);
-    const a = ps[idx] ? ps[idx].z : 0, b = ps[idx + 1] ? ps[idx + 1].z : a + 2000;
+    const W = 760;
+    const { a, b, fix } = makeRoom(shots.length), list = [...fix];
     const useCurrent = !elems.size, newCount = shots.length - (useCurrent ? 1 : 0);
     let k = 0, firstPage = curPage;
     shots.forEach((s, j) => {
@@ -4203,6 +4227,7 @@ async function loadBoard() {
   ensurePage();
   const ps = pages();
   curPage = saved && ps.find(p => p.id === saved.cur) ? saved.cur : ps[0].id;
+  if (!JOIN_CODE) try { repairPageOrder(); } catch {}
   V = savedView(curPage);
 }
 function rerenderAll() { fnCache.clear(); renderPage(); if (mathEdit) mathPreview(); }
